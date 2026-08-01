@@ -3,6 +3,7 @@ pyproject.toml
 tests/test_callback_handler.py
 tests/test_database.py
 tests/test_extractors.py
+tests/test_server.py
 workerxy_monitor/__init__.py
 workerxy_monitor.egg-info/PKG-INFO
 workerxy_monitor.egg-info/SOURCES.txt
@@ -23,3 +24,4 @@ workerxy_monitor/models/schema.py
 workerxy_monitor/server/__init__.py
 workerxy_monitor/server/app.py
 workerxy_monitor/server/routes.py
+workerxy_monitor/server/static/index.html

@@ -12,11 +12,11 @@ from fastapi.responses import FileResponse
 
 from workerxy_monitor.server.routes import router as api_router
 
-_STATIC_DIR = Path(__file__).parent / "static"
-
 
 def create_app() -> FastAPI:
     """Create and configure the WorkerXY Monitor FastAPI server."""
+    static_dir = Path(__file__).resolve().parent / "static"
+
     app = FastAPI(
         title="WorkerXY Monitor Server",
         description="Enterprise Agent Tracing, Time-Travel Replay, Observability, and LLM Evaluation Server",
@@ -26,12 +26,16 @@ def create_app() -> FastAPI:
     # Include REST API endpoints
     app.include_router(api_router)
 
-    # Mount static assets if directory exists
-    if _STATIC_DIR.exists():
-        app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
+    # Root route for UI Single Page Application
+    @app.get("/", include_in_schema=False)
+    async def root():
+        index_file = static_dir / "index.html"
+        if index_file.exists():
+            return FileResponse(str(index_file), media_type="text/html")
+        return {"message": "WorkerXY Monitor API is running. UI static files not found."}
 
-        @app.get("/", include_in_schema=False)
-        async def root():
-            return FileResponse(str(_STATIC_DIR / "index.html"))
+    # Mount static directory if it exists
+    if static_dir.exists():
+        app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
     return app

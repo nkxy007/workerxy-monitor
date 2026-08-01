@@ -22,6 +22,9 @@ dependencies = [
 [project.scripts]
 workerxy-monitor = "workerxy_monitor.cli.main:main"
 
+[tool.setuptools.package-data]
+"*" = ["*.html", "*.css", "*.js", "*.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
