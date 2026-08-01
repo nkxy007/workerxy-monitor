@@ -1,0 +1,88 @@
+"""
+WorkerXY Monitor — FastAPI Telemetry & Replay API Routes
+"""
+from __future__ import annotations
+
+import logging
+from typing import Any, Dict, List, Optional
+from fastapi import APIRouter, HTTPException, Query
+
+from workerxy_monitor.db.database import get_trace_db
+from workerxy_monitor.db.extractors import HistoricalDataIngestor
+from workerxy_monitor.collector.otel_collector import OTELCollector
+from workerxy_monitor.models.schema import Trace, Span, EvaluationScore
+
+logger = logging.getLogger("workerxy_monitor.server.routes")
+router = APIRouter(prefix="/api")
+
+
+@router.get("/health")
+async def health_check():
+    """Service health check."""
+    return {"status": "ok", "service": "workerxy-monitor"}
+
+
+@router.get("/traces", response_model=List[Trace])
+async def list_traces(
+    limit: int = Query(default=50, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+):
+    """List agent execution traces."""
+    db = get_trace_db()
+    await db.initialize()
+    return await db.list_traces(limit=limit, offset=offset)
+
+
+@router.get("/traces/{trace_id}", response_model=Trace)
+async def get_trace(trace_id: str):
+    """Get full execution trace including spans and evaluations."""
+    db = get_trace_db()
+    await db.initialize()
+    trace = await db.get_trace(trace_id)
+    if not trace:
+        # Try prefix matching
+        all_traces = await db.list_traces(limit=500)
+        matches = [t for t in all_traces if t.trace_id.startswith(trace_id)]
+        if matches:
+            trace = await db.get_trace(matches[0].trace_id)
+
+    if not trace:
+        raise HTTPException(status_code=404, detail=f"Trace '{trace_id}' not found.")
+    return trace
+
+
+@router.post("/traces/ingest-event")
+async def ingest_event(payload: Dict[str, Any]):
+    """Ingest a live telemetry event / span from an agent runtime or external harness."""
+    collector = OTELCollector()
+    span = await collector.ingest_event(payload)
+    return {"status": "success", "span_id": span.span_id, "trace_id": span.trace_id}
+
+
+@router.post("/ingest-historical")
+async def ingest_historical():
+    """Trigger ingestion of WorkerXY historical databases."""
+    db = get_trace_db()
+    ingestor = HistoricalDataIngestor(db)
+    counts = await ingestor.ingest_all()
+    return {"status": "completed", "ingested_records": counts}
+
+
+@router.get("/stats")
+async def get_stats():
+    """Get database aggregate statistics."""
+    db = get_trace_db()
+    await db.initialize()
+    traces = await db.list_traces(limit=1000)
+    total_spans = sum(t.total_spans for t in traces)
+    total_tokens = sum(t.total_tokens for t in traces)
+    total_cost = sum(t.total_cost_usd for t in traces)
+    total_errors = sum(t.error_count for t in traces)
+
+    return {
+        "total_traces": len(traces),
+        "total_spans": total_spans,
+        "total_tokens": total_tokens,
+        "total_cost_usd": round(total_cost, 4),
+        "error_count": total_errors,
+    }

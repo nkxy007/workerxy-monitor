@@ -20,3 +20,6 @@ workerxy_monitor/db/database.py
 workerxy_monitor/db/extractors.py
 workerxy_monitor/models/__init__.py
 workerxy_monitor/models/schema.py
+workerxy_monitor/server/__init__.py
+workerxy_monitor/server/app.py
+workerxy_monitor/server/routes.py

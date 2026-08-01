@@ -156,5 +156,15 @@ def stats():
     asyncio.run(_run())
 
 
+@main.command()
+@click.option("--host", default="0.0.0.0", help="Host address to bind.")
+@click.option("--port", default=8000, type=int, help="Port to listen on.")
+def server(host: str, port: int):
+    """Launch the WorkerXY Monitor FastAPI Telemetry Server and Web GUI."""
+    import uvicorn
+    console.print(f"[bold green]🚀 Starting WorkerXY Monitor Server at http://{host}:{port}[/bold green]")
+    uvicorn.run("workerxy_monitor.server.app:create_app", factory=True, host=host, port=port, reload=False)
+
+
 if __name__ == "__main__":
     main()
