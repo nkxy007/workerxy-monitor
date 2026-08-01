@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "workerxy-monitor"
+version = "0.1.0"
+description = "Enterprise Agent Tracing, Time-Travel Replay, Observability, and LLM-as-a-Judge Evaluation Tool"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pydantic>=2.0.0",
+    "aiosqlite>=0.19.0",
+    "duckdb>=0.9.0; extra == 'analytics'",
+    "langchain-core>=0.1.0",
+    "fastapi>=0.100.0",
+    "uvicorn>=0.22.0",
+    "click>=8.0.0",
+    "rich>=13.0.0",
+]
+
+[project.scripts]
+workerxy-monitor = "workerxy_monitor.cli.main:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
