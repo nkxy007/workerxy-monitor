@@ -21,7 +21,11 @@ from workerxy_monitor.models.schema import Trace, Span, SpanKind, SpanStatus, Ev
 
 logger = logging.getLogger("workerxy_monitor.extractors")
 
-_NET_DEEPAGENT_DIR = Path.home() / ".net-deepagent"
+_SEARCH_DIRS = [
+    Path.home() / ".workerxy",
+    Path.home() / ".net-deepagent",
+    Path.cwd(),
+]
 
 
 class HistoricalDataIngestor:
@@ -29,12 +33,30 @@ class HistoricalDataIngestor:
 
     def __init__(self, trace_db: TraceDB, base_dir: Optional[Path] = None) -> None:
         self.trace_db = trace_db
-        self.base_dir = Path(base_dir) if base_dir else _NET_DEEPAGENT_DIR
+        if base_dir:
+            self.base_dirs = [Path(base_dir)]
+        else:
+            self.base_dirs = _SEARCH_DIRS
+
+    def _find_file(self, relative_path: str) -> Optional[Path]:
+        for d in self.base_dirs:
+            p = d / relative_path
+            if p.exists():
+                return p
+        return None
+
+    def _find_glob(self, pattern: str) -> List[Path]:
+        matches = []
+        for d in self.base_dirs:
+            if d.exists():
+                matches.extend(d.glob(pattern))
+        return matches
 
     async def ingest_all(self) -> Dict[str, int]:
         """Run all data extractors and return counts of ingested records."""
         await self.trace_db.initialize()
         results = {
+            "workerxy_traces": await self.ingest_workerxy_traces_db(),
             "accuracy_tasks": await self.ingest_accuracy_db(),
             "efficiency_events": await self.ingest_efficiency_db(),
             "router_decisions": await self.ingest_router_db(),
@@ -44,10 +66,112 @@ class HistoricalDataIngestor:
         logger.info(f"Ingestion complete: {results}")
         return results
 
+    async def ingest_workerxy_traces_db(self) -> int:
+        """Extract traces and spans directly from external workerxy_traces.db instances."""
+        db_files = self._find_glob("db/workerxy_traces.db") + self._find_glob("**/workerxy_traces.db")
+        target_path = self.trace_db.db_path.resolve() if hasattr(self.trace_db.db_path, "resolve") else Path(self.trace_db.db_path)
+        external_files = [f for f in set(db_files) if f.exists() and f.resolve() != target_path]
+
+        if not external_files:
+            return 0
+
+        ingested_count = 0
+        for ext_file in external_files:
+            try:
+                async with aiosqlite.connect(ext_file) as conn:
+                    conn.row_factory = aiosqlite.Row
+                    async with conn.execute("SELECT * FROM traces") as cursor:
+                        t_rows = await cursor.fetchall()
+                        for t_row in t_rows:
+                            td = dict(t_row)
+                            trace_id = td["trace_id"]
+                            status_val = td.get("status", "done")
+                            status = SpanStatus(status_val) if status_val in SpanStatus._value2member_map_ else SpanStatus.DONE
+
+                            trace = Trace(
+                                trace_id=trace_id,
+                                session_id=td.get("session_id") or trace_id,
+                                task_input=td.get("task_input") or "",
+                                task_output=td.get("task_output"),
+                                source=td.get("source") or "workerxy_live",
+                                status=status,
+                                start_time=td.get("start_time", 0.0),
+                                end_time=td.get("end_time"),
+                                duration_seconds=td.get("duration_seconds"),
+                                total_spans=td.get("total_spans", 0),
+                                total_tokens=td.get("total_tokens", 0),
+                                total_cost_usd=td.get("total_cost_usd", 0.0),
+                                error_count=td.get("error_count", 0),
+                            )
+                            await self.trace_db.save_trace(trace)
+                            ingested_count += 1
+
+                    async with conn.execute("SELECT * FROM spans") as cursor:
+                        s_rows = await cursor.fetchall()
+                        for s_row in s_rows:
+                            sd = dict(s_row)
+                            raw_kind = sd.get("kind", "agent")
+                            kind = SpanKind(raw_kind) if raw_kind in SpanKind._value2member_map_ else SpanKind.AGENT
+
+                            raw_status = sd.get("status", "done")
+                            status = SpanStatus(raw_status) if raw_status in SpanStatus._value2member_map_ else SpanStatus.DONE
+
+                            meta_json = sd.get("metadata_json")
+                            metadata = {}
+                            if meta_json:
+                                try:
+                                    metadata = json.loads(meta_json) if isinstance(meta_json, str) else meta_json
+                                except Exception:
+                                    metadata = {}
+
+                            inp = sd.get("input_payload")
+                            if inp and isinstance(inp, str):
+                                try:
+                                    inp = json.loads(inp)
+                                except Exception:
+                                    pass
+
+                            out = sd.get("output_payload")
+                            if out and isinstance(out, str):
+                                try:
+                                    out = json.loads(out)
+                                except Exception:
+                                    pass
+
+                            span = Span(
+                                span_id=sd["span_id"],
+                                trace_id=sd["trace_id"],
+                                parent_span_id=sd.get("parent_span_id"),
+                                name=sd.get("name") or sd["span_id"],
+                                kind=kind,
+                                agent_name=sd.get("agent_name"),
+                                model=sd.get("model"),
+                                status=status,
+                                start_time=sd.get("start_time", 0.0),
+                                end_time=sd.get("end_time"),
+                                duration_seconds=sd.get("duration_seconds"),
+                                prompt_tokens=sd.get("prompt_tokens", 0),
+                                completion_tokens=sd.get("completion_tokens", 0),
+                                total_tokens=sd.get("total_tokens", 0),
+                                cost_usd=sd.get("cost_usd", 0.0),
+                                input_payload=inp,
+                                output_payload=out,
+                                error_message=sd.get("error_message"),
+                                metadata=metadata,
+                            )
+                            await self.trace_db.save_span(span)
+            except Exception as e:
+                logger.warning(f"Error reading external trace DB {ext_file}: {e}")
+
+        return ingested_count
+
+
     async def ingest_accuracy_db(self) -> int:
         """Extract real task records and human/auto reviews from accuracy_reviews.db."""
-        db_path = self.base_dir / "db" / "monitorability" / "accuracy_reviews.db"
-        if not db_path.exists():
+        db_path = self._find_file("db/monitorability/accuracy_reviews.db")
+        if not db_path:
+            return 0
+
             return 0
 
         ingested_count = 0
@@ -167,8 +291,8 @@ class HistoricalDataIngestor:
 
     async def ingest_efficiency_db(self) -> int:
         """Extract task performance metrics from efficiency.db."""
-        db_path = self.base_dir / "db" / "monitorability" / "efficiency.db"
-        if not db_path.exists():
+        db_path = self._find_file("db/monitorability/efficiency.db")
+        if not db_path:
             return 0
 
         ingested_count = 0
@@ -215,8 +339,8 @@ class HistoricalDataIngestor:
 
     async def ingest_router_db(self) -> int:
         """Extract routing decisions from router_history.db."""
-        db_path = self.base_dir / "router_history.db"
-        if not db_path.exists():
+        db_path = self._find_file("router_history.db")
+        if not db_path:
             return 0
 
         ingested_count = 0
@@ -278,12 +402,12 @@ class HistoricalDataIngestor:
 
     async def ingest_session_files(self) -> int:
         """Parse saved session JSON files and create trace objects."""
-        sessions_dir = self.base_dir / "sessions"
-        if not sessions_dir.exists():
+        session_files = self._find_glob("sessions/**/*.json") + self._find_glob(".sessions/**/*.json")
+        if not session_files:
             return 0
 
         ingested_count = 0
-        for sess_file in sessions_dir.glob("**/*.json"):
+        for sess_file in session_files:
             try:
                 with open(sess_file, "r") as f:
                     messages = json.load(f)
@@ -323,8 +447,10 @@ class HistoricalDataIngestor:
 
     async def ingest_tool_calls_csv(self) -> int:
         """Parse tool_calls_logger.csv and append tool spans to traces."""
-        csv_path = self.base_dir / "tool_calls_logger.csv"
-        if not csv_path.exists():
+        csv_path = self._find_file("tool_calls_logger.csv")
+        if not csv_path:
+            return 0
+
             return 0
 
         ingested_count = 0

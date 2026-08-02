@@ -26,11 +26,21 @@ async def health_check():
 async def list_traces(
     limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
+    source: Optional[str] = Query(default=None),
+    status: Optional[str] = Query(default=None),
 ):
-    """List agent execution traces."""
+    """List agent execution traces with optional source and status filtering."""
     db = get_trace_db()
     await db.initialize()
-    return await db.list_traces(limit=limit, offset=offset)
+    traces = await db.list_traces(limit=limit, offset=offset)
+
+    if source:
+        traces = [t for t in traces if source.lower() in t.source.lower()]
+    if status:
+        traces = [t for t in traces if t.status.value.lower() == status.lower()]
+
+    return traces
+
 
 
 @router.get("/traces/{trace_id}", response_model=Trace)

@@ -14,15 +14,24 @@ from workerxy_monitor.models.schema import Trace, Span, EvaluationScore, SpanKin
 
 logger = logging.getLogger("workerxy_monitor.db")
 
-_DEFAULT_DB_DIR = Path.home() / ".workerxy_monitor" / "db"
-_DEFAULT_DB_PATH = _DEFAULT_DB_DIR / "workerxy_traces.db"
+_DEFAULT_MONITOR_DB = Path.home() / ".workerxy_monitor" / "db" / "workerxy_traces.db"
+_DEFAULT_WORKERXY_DB = Path.home() / ".workerxy" / "db" / "workerxy_traces.db"
+
+
+def resolve_default_db_path() -> Path:
+    if _DEFAULT_MONITOR_DB.exists() and _DEFAULT_MONITOR_DB.stat().st_size > 0:
+        return _DEFAULT_MONITOR_DB
+    if _DEFAULT_WORKERXY_DB.exists() and _DEFAULT_WORKERXY_DB.stat().st_size > 0:
+        return _DEFAULT_WORKERXY_DB
+    return _DEFAULT_MONITOR_DB
 
 
 class TraceDB:
     """Async SQLite interface for saving and querying agent execution traces."""
 
-    def __init__(self, db_path: Optional[Path] = None) -> None:
-        self.db_path = Path(db_path) if db_path else _DEFAULT_DB_PATH
+    def __init__(self, db_path: Optional[Path | str] = None) -> None:
+        self.db_path = Path(db_path) if db_path else resolve_default_db_path()
+
 
     async def initialize(self) -> None:
         """Create database directory and table schemas if not already created."""
