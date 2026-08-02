@@ -113,10 +113,11 @@
               <h2 id="detail-trace-id" class="text-sm font-mono font-bold text-sky-400">trace_id</h2>
               <span id="detail-source" class="text-xs text-slate-500 font-mono">source</span>
             </div>
-            <div class="text-xs text-slate-400 flex items-center space-x-4">
+            <div class="text-xs text-slate-400 flex items-center flex-wrap gap-3">
               <div><i class="fa-solid fa-cubes text-slate-500"></i> <span id="detail-span-count">0</span> spans</div>
               <div><i class="fa-solid fa-clock text-slate-500"></i> <span id="detail-duration">-</span></div>
               <div><i class="fa-solid fa-microchip text-slate-500"></i> <span id="detail-tokens">0</span> tokens</div>
+
               <button onclick="openEvalModal()" class="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white rounded border border-indigo-500 shadow-sm flex items-center gap-1.5 transition">
                 <i class="fa-solid fa-brain text-indigo-200"></i> Evaluate with LLM
               </button>
