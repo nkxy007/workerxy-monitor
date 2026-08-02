@@ -64,3 +64,53 @@ async def test_trace_db_lifecycle(tmp_path: Path):
     assert len(fetched.evaluations) == 1
     assert fetched.total_tokens == 150
     assert fetched.evaluations[0].score == 0.95
+
+
+@pytest.mark.asyncio
+async def test_trace_db_non_json_payloads(tmp_path: Path):
+    import aiosqlite
+    db_path = tmp_path / "test_non_json.db"
+    db = TraceDB(db_path)
+    await db.initialize()
+
+    # Save trace record
+    trace = Trace(
+        trace_id="test_non_json_001",
+        session_id="test_sess_002",
+        task_input="Test task",
+        status=SpanStatus.DONE,
+    )
+    await db.save_trace(trace)
+
+    # Insert a span directly into SQLite with raw Python repr string payload
+    raw_python_payload = "{'messages': [HumanMessage(content='Check BGP')]}"
+    async with aiosqlite.connect(db_path) as conn:
+        await conn.execute(
+            """
+            INSERT INTO spans
+                (span_id, trace_id, name, kind, status, start_time, input_payload, output_payload, metadata_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "span_raw_01",
+                "test_non_json_001",
+                "root_agent",
+                "agent",
+                "done",
+                1234567.0,
+                raw_python_payload,
+                "Internal Server Error HTML or plain text",
+                "Invalid {JSON: String}",
+            ),
+        )
+        await conn.commit()
+
+    # Fetch trace and verify it loads safely without raising JSONDecodeError
+    fetched = await db.get_trace("test_non_json_001")
+    assert fetched is not None
+    assert len(fetched.spans) == 1
+    span = fetched.spans[0]
+    assert span.input_payload == raw_python_payload
+    assert span.output_payload == "Internal Server Error HTML or plain text"
+    assert span.metadata == {"raw": "Invalid {JSON: String}"}
+

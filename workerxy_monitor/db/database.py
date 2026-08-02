@@ -18,6 +18,31 @@ _DEFAULT_MONITOR_DB = Path.home() / ".workerxy_monitor" / "db" / "workerxy_trace
 _DEFAULT_WORKERXY_DB = Path.home() / ".workerxy" / "db" / "workerxy_traces.db"
 
 
+def _safe_json_loads(val: Optional[str], default: Any = None) -> Any:
+    if val is None or val == "":
+        return default
+    if not isinstance(val, str):
+        return val
+    try:
+        return json.loads(val)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return val
+
+
+def _safe_json_loads_dict(val: Optional[str]) -> Dict[str, Any]:
+    if not val:
+        return {}
+    if isinstance(val, dict):
+        return val
+    try:
+        res = json.loads(val)
+        if isinstance(res, dict):
+            return res
+        return {"raw": res}
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return {"raw": val}
+
+
 def resolve_default_db_path() -> Path:
     if _DEFAULT_MONITOR_DB.exists() and _DEFAULT_MONITOR_DB.stat().st_size > 0:
         return _DEFAULT_MONITOR_DB
@@ -174,10 +199,10 @@ class TraceDB:
                     span.completion_tokens,
                     span.total_tokens,
                     span.cost_usd,
-                    json.dumps(span.input_payload) if span.input_payload is not None else None,
-                    json.dumps(span.output_payload) if span.output_payload is not None else None,
+                    json.dumps(span.input_payload, default=str) if span.input_payload is not None else None,
+                    json.dumps(span.output_payload, default=str) if span.output_payload is not None else None,
                     span.error_message,
-                    json.dumps(span.metadata) if span.metadata else None,
+                    json.dumps(span.metadata, default=str) if span.metadata else None,
                 ),
             )
             await conn.commit()
@@ -206,7 +231,7 @@ class TraceDB:
                     eval_score.evaluator_model,
                     eval_score.rationale,
                     eval_score.timestamp,
-                    json.dumps(eval_score.metadata) if eval_score.metadata else None,
+                    json.dumps(eval_score.metadata, default=str) if eval_score.metadata else None,
                 ),
             )
             await conn.commit()
@@ -260,10 +285,10 @@ class TraceDB:
                         completion_tokens=s_dict["completion_tokens"],
                         total_tokens=s_dict["total_tokens"],
                         cost_usd=s_dict["cost_usd"],
-                        input_payload=json.loads(s_dict["input_payload"]) if s_dict["input_payload"] else None,
-                        output_payload=json.loads(s_dict["output_payload"]) if s_dict["output_payload"] else None,
+                        input_payload=_safe_json_loads(s_dict["input_payload"]),
+                        output_payload=_safe_json_loads(s_dict["output_payload"]),
                         error_message=s_dict["error_message"],
-                        metadata=json.loads(s_dict["metadata_json"]) if s_dict["metadata_json"] else {},
+                        metadata=_safe_json_loads_dict(s_dict["metadata_json"]),
                     )
                     trace.spans.append(span)
 
@@ -282,7 +307,7 @@ class TraceDB:
                         evaluator_model=e_dict["evaluator_model"],
                         rationale=e_dict["rationale"] or "",
                         timestamp=e_dict["timestamp"],
-                        metadata=json.loads(e_dict["metadata_json"]) if e_dict["metadata_json"] else {},
+                        metadata=_safe_json_loads_dict(e_dict["metadata_json"]),
                     )
                     trace.evaluations.append(score)
 
