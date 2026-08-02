@@ -248,8 +248,44 @@ def compare_models():
     asyncio.run(_run())
 
 
+@main.command()
+@click.option("--prompt", required=True, help="Task input prompt text to compare models.")
+def compare_prompt(prompt: str):
+    """Compare serving model evaluation scores for a specific task prompt."""
+    async def _run():
+        from workerxy_monitor.server.routes import get_task_model_analytics
+        data = await get_task_model_analytics(prompt=prompt)
+        breakdown = data.get("model_breakdown", [])
+
+        if not breakdown:
+            console.print(f"[yellow]No execution runs found for prompt '{prompt}'.[/yellow]")
+            return
+
+        table = Table(title=f"Per-Model Performance Breakdown: '{prompt[:45]}...'", border_style="magenta")
+        table.add_column("Serving Model", style="bold cyan")
+        table.add_column("Runs", justify="right")
+        table.add_column("Avg Score", justify="right", style="bold green")
+        table.add_column("Avg Tokens", justify="right")
+        table.add_column("Avg Cost (USD)", justify="right")
+        table.add_column("Avg Latency", justify="right")
+
+        for m in breakdown:
+            table.add_row(
+                m["serving_model"],
+                str(m["runs_count"]),
+                f"{m['overall_avg_score'] * 100:.1f}%",
+                f"{m['avg_tokens']:,}",
+                f"${m['avg_cost_usd']:.4f}",
+                f"{m['avg_duration_seconds']:.2f}s"
+            )
+
+        console.print(table)
+
+    asyncio.run(_run())
+
 
 @main.command()
+
 @click.option("--output", default="/tmp/workerxy_dataset.jsonl", help="Output JSONL filepath.")
 @click.option("--limit", default=100, help="Max traces to export.")
 def export(output: str, limit: int):

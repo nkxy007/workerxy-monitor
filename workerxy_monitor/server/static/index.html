@@ -390,20 +390,72 @@
           deltaBadge = `<span class="px-2 py-0.5 text-[10px] bg-rose-950 text-rose-400 border border-rose-800 rounded-full font-bold">${Math.round(delta * 100)}% Regressed</span>`;
         }
 
+        const safePrompt = g.task_input.replace(/"/g, '&quot;');
         return `
           <tr class="hover:bg-slate-800/50">
-            <td class="p-3 font-sans text-slate-200 text-xs font-medium max-w-xs truncate" title="${g.task_input}">${g.task_input}</td>
+            <td class="p-3 font-sans text-slate-200 text-xs font-medium max-w-xs truncate cursor-pointer hover:text-sky-400" title="${safePrompt}" onclick="openPromptModelsModal('${safePrompt}')">
+              <i class="fa-solid fa-message text-[10px] text-slate-500 mr-1.5"></i>${g.task_input}
+            </td>
             <td class="p-3 text-center text-sky-400 font-bold">${g.total_runs}</td>
             <td class="p-3 text-center">${initScore}</td>
             <td class="p-3 text-center text-emerald-400 font-bold">${lastScore}</td>
             <td class="p-3 text-center">${deltaBadge}</td>
             <td class="p-3 text-center font-sans">
-              <button onclick="switchView('traces')" class="text-[11px] text-sky-400 hover:underline">Inspect Runs</button>
+              <button onclick="openPromptModelsModal('${safePrompt}')" class="px-2 py-1 bg-indigo-950 hover:bg-indigo-900 text-indigo-300 border border-indigo-800 rounded text-[11px] font-medium transition flex items-center gap-1 mx-auto">
+                <i class="fa-solid fa-code-compare text-indigo-400"></i> Compare Models
+              </button>
             </td>
           </tr>
         `;
       }).join('');
     }
+
+    async function openPromptModelsModal(prompt) {
+      document.getElementById('prompt-modal-text').innerText = prompt;
+      document.getElementById('prompt-modal-breakdown-body').innerHTML = '<tr><td colspan="7" class="p-6 text-center text-slate-500 text-xs font-sans">Loading per-model comparison...</td></tr>';
+      document.getElementById('prompt-models-modal').classList.remove('hidden');
+
+      try {
+        const res = await fetch(`/api/analytics/task-models?prompt=${encodeURIComponent(prompt)}`);
+        const data = await res.json();
+        renderPromptModelsBreakdown(data.model_breakdown || []);
+      } catch (e) {
+        document.getElementById('prompt-modal-breakdown-body').innerHTML = `<tr><td colspan="7" class="p-4 text-xs text-rose-400">Failed to load model comparison: ${e}</td></tr>`;
+      }
+    }
+
+    function closePromptModelsModal() {
+      document.getElementById('prompt-models-modal').classList.add('hidden');
+    }
+
+    function renderPromptModelsBreakdown(breakdown) {
+      const container = document.getElementById('prompt-modal-breakdown-body');
+      if (!breakdown || breakdown.length === 0) {
+        container.innerHTML = '<tr><td colspan="7" class="p-6 text-center text-slate-500 text-xs font-sans">No model execution runs recorded for this prompt.</td></tr>';
+        return;
+      }
+
+      container.innerHTML = breakdown.map((m, idx) => {
+        const pct = Math.round(m.overall_avg_score * 100);
+        const scoreColor = pct >= 80 ? 'text-emerald-400 font-bold' : (pct >= 60 ? 'text-amber-400 font-bold' : 'text-rose-400 font-bold');
+        const latestTraceId = m.traces && m.traces.length > 0 ? m.traces[m.traces.length - 1].trace_id : null;
+
+        return `
+          <tr class="hover:bg-slate-900/80">
+            <td class="p-2.5 font-bold text-sky-400">${m.serving_model}</td>
+            <td class="p-2.5 text-center text-slate-300">${m.runs_count}</td>
+            <td class="p-2.5 text-center ${scoreColor}">${pct}%</td>
+            <td class="p-2.5 text-center text-slate-400">${m.avg_tokens.toLocaleString()}</td>
+            <td class="p-2.5 text-center text-slate-400">$${m.avg_cost_usd.toFixed(4)}</td>
+            <td class="p-2.5 text-center text-slate-400">${m.avg_duration_seconds}s</td>
+            <td class="p-2.5 text-center font-sans">
+              ${latestTraceId ? `<button onclick="closePromptModelsModal(); switchView('traces'); selectTrace('${latestTraceId}');" class="text-[11px] text-sky-400 hover:underline">Inspect Run</button>` : '-'}
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
 
 
     let liveSyncInterval = null;
@@ -915,6 +967,44 @@
       </div>
     </div>
   </div>
+
+  <!-- Per-Prompt Model Breakdown Modal -->
+  <div id="prompt-models-modal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center hidden">
+
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-6 w-full max-w-2xl shadow-2xl space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <h3 class="text-sm font-bold text-white flex items-center gap-2">
+          <i class="fa-solid fa-code-compare text-indigo-400"></i> Per-Model Score Breakdown for Task Prompt
+        </h3>
+        <button onclick="closePromptModelsModal()" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div class="bg-slate-950 p-3 rounded-lg border border-slate-800/80 text-xs font-mono text-slate-300 overflow-x-auto">
+        <span class="text-slate-500 font-sans font-semibold mr-1">PROMPT:</span> <span id="prompt-modal-text">-</span>
+      </div>
+      <div class="bg-slate-950 border border-slate-800 rounded-lg overflow-hidden max-h-72 overflow-y-auto">
+        <table class="w-full text-left text-xs">
+          <thead class="bg-slate-900 text-slate-400 font-semibold border-b border-slate-800 text-[10px] uppercase">
+            <tr>
+              <th class="p-2.5">Serving Model</th>
+              <th class="p-2.5 text-center">Runs</th>
+              <th class="p-2.5 text-center">Avg Score</th>
+              <th class="p-2.5 text-center">Tokens</th>
+              <th class="p-2.5 text-center">Cost</th>
+              <th class="p-2.5 text-center">Latency</th>
+              <th class="p-2.5 text-center">Action</th>
+            </tr>
+          </thead>
+          <tbody id="prompt-modal-breakdown-body" class="divide-y divide-slate-800/60 font-mono text-slate-300">
+            <tr><td colspan="7" class="p-6 text-center text-slate-500 text-xs font-sans">Loading per-model comparison...</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="flex items-center justify-end pt-2">
+        <button onclick="closePromptModelsModal()" class="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 rounded-lg transition">Close</button>
+      </div>
+    </div>
+  </div>
 </body>
 </html>
+
 
