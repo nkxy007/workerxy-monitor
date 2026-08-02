@@ -157,6 +157,40 @@ def stats():
 
 
 @main.command()
+@click.option("--trace-id", required=True, help="Trace ID to evaluate.")
+@click.option("--model", default="gpt-5.6-sol", help="Evaluator model ID.")
+def evaluate(trace_id: str, model: str):
+    """Run LLM-as-a-Judge evaluation on a trace ID."""
+    from workerxy_monitor.evaluator.engine import EvaluatorEngine
+    console.print(f"[bold blue]Evaluating trace '{trace_id}' using model '{model}'...[/bold blue]")
+
+    async def _run():
+        engine = EvaluatorEngine()
+        scores = await engine.evaluate_trace(trace_id=trace_id, model_id=model)
+        console.print("[bold green]✓ Evaluation Complete![/bold green]")
+        for s in scores:
+            console.print(f"  • [cyan]{s.metric_name}:[/cyan] [bold]{s.score:.2f}[/bold] - {s.rationale}")
+
+    asyncio.run(_run())
+
+
+@main.command()
+@click.option("--output", default="/tmp/workerxy_dataset.jsonl", help="Output JSONL filepath.")
+@click.option("--limit", default=100, help="Max traces to export.")
+def export(output: str, limit: int):
+    """Export traces into JSONL dataset format."""
+    from workerxy_monitor.evaluator.exporter import JSONLExporter
+    console.print(f"[bold blue]Exporting up to {limit} traces to '{output}'...[/bold blue]")
+
+    async def _run():
+        exporter = JSONLExporter()
+        count = await exporter.export_traces(output_path=output, limit=limit)
+        console.print(f"[bold green]✓ Exported {count} records to {output}[/bold green]")
+
+    asyncio.run(_run())
+
+
+@main.command()
 @click.option("--host", default="0.0.0.0", help="Host address to bind.")
 @click.option("--port", default=8000, type=int, help="Port to listen on.")
 def server(host: str, port: int):
@@ -164,6 +198,7 @@ def server(host: str, port: int):
     import uvicorn
     console.print(f"[bold green]🚀 Starting WorkerXY Monitor Server at http://{host}:{port}[/bold green]")
     uvicorn.run("workerxy_monitor.server.app:create_app", factory=True, host=host, port=port, reload=False)
+
 
 
 if __name__ == "__main__":

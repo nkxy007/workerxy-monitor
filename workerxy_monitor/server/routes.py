@@ -78,6 +78,60 @@ async def ingest_historical():
     return {"status": "completed", "ingested_records": counts}
 
 
+from workerxy_monitor.evaluator.engine import EvaluatorEngine, EVALUATOR_MODELS
+from workerxy_monitor.evaluator.exporter import JSONLExporter
+
+
+@router.get("/evaluations/models")
+async def list_evaluator_models():
+    """List available LLM judge models for evaluation."""
+    return {"models": EVALUATOR_MODELS}
+
+
+@router.post("/evaluations/run")
+async def run_evaluation(payload: Dict[str, Any]):
+    """Trigger LLM-as-a-Judge evaluation for a trace."""
+    trace_id = payload.get("trace_id")
+    if not trace_id:
+        raise HTTPException(status_code=400, detail="trace_id is required.")
+
+    model_id = payload.get("model_id", "gpt-5.6-sol")
+    engine = EvaluatorEngine()
+    try:
+        scores = await engine.evaluate_trace(trace_id=trace_id, model_id=model_id)
+        return {
+            "status": "completed",
+            "trace_id": trace_id,
+            "model_id": model_id,
+            "evaluations": [s.model_dump() for s in scores],
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/evaluations/{trace_id}")
+async def get_trace_evaluations(trace_id: str):
+    """Fetch stored evaluation scores for a trace."""
+    db = get_trace_db()
+    await db.initialize()
+    trace = await db.get_trace(trace_id)
+    if not trace:
+        raise HTTPException(status_code=404, detail=f"Trace '{trace_id}' not found.")
+    return {"trace_id": trace_id, "evaluations": trace.evaluations}
+
+
+@router.post("/export/jsonl")
+async def export_jsonl(payload: Dict[str, Any]):
+    """Export traces to JSONL dataset file."""
+    output_path = payload.get("output_path", "/tmp/workerxy_dataset.jsonl")
+    limit = payload.get("limit", 100)
+    source_filter = payload.get("source")
+
+    exporter = JSONLExporter()
+    count = await exporter.export_traces(output_path=output_path, limit=limit, source_filter=source_filter)
+    return {"status": "completed", "output_path": str(output_path), "exported_count": count}
+
+
 @router.get("/stats")
 async def get_stats():
     """Get database aggregate statistics."""
@@ -96,3 +150,4 @@ async def get_stats():
         "total_cost_usd": round(total_cost, 4),
         "error_count": total_errors,
     }
+
