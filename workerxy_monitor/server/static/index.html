@@ -117,12 +117,33 @@
               <div><i class="fa-solid fa-cubes text-slate-500"></i> <span id="detail-span-count">0</span> spans</div>
               <div><i class="fa-solid fa-clock text-slate-500"></i> <span id="detail-duration">-</span></div>
               <div><i class="fa-solid fa-microchip text-slate-500"></i> <span id="detail-tokens">0</span> tokens</div>
+              <button onclick="openEvalModal()" class="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white rounded border border-indigo-500 shadow-sm flex items-center gap-1.5 transition">
+                <i class="fa-solid fa-brain text-indigo-200"></i> Evaluate with LLM
+              </button>
+              <button onclick="triggerExportJSONL()" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 rounded border border-slate-700 transition flex items-center gap-1.5">
+                <i class="fa-solid fa-download text-sky-400"></i> Export JSONL
+              </button>
             </div>
           </div>
           <div class="bg-slate-950 p-2.5 rounded border border-slate-800 text-xs font-mono text-slate-300 overflow-x-auto">
             <span class="text-slate-500 font-sans font-semibold mr-1">INPUT:</span> <span id="detail-input">-</span>
           </div>
+
+          <!-- Evaluation Scorecards Drawer -->
+          <div id="eval-scorecard-section" class="mt-3 bg-slate-950 p-3 rounded border border-slate-800 hidden">
+            <div class="flex items-center justify-between mb-2">
+              <span class="text-xs font-bold text-slate-300 flex items-center gap-1.5">
+                <i class="fa-solid fa-award text-amber-400"></i> LLM Evaluation Scorecard
+                <span id="eval-model-badge" class="text-[10px] bg-indigo-950 text-indigo-300 border border-indigo-800 px-2 py-0.5 rounded-full font-mono">gpt-5.6-sol</span>
+              </span>
+              <span id="eval-overall-score" class="text-xs font-bold text-emerald-400 font-mono">94% overall</span>
+            </div>
+            <div id="eval-metrics-grid" class="grid grid-cols-2 md:grid-cols-5 gap-2 text-xs">
+              <!-- Populated dynamically -->
+            </div>
+          </div>
         </div>
+
 
         <!-- Time-Travel Trajectory Replay Scrubber -->
         <div class="bg-slate-900/80 border-b border-slate-800 px-6 py-2.5 flex items-center space-x-4">
@@ -322,8 +343,12 @@
       badge.innerText = trace.status.toUpperCase();
       badge.className = `px-2 py-0.5 text-xs font-semibold rounded-full border ${trace.status === 'done' ? 'bg-emerald-950 text-emerald-400 border-emerald-800' : 'bg-rose-950 text-rose-400 border-rose-800'}`;
 
+      // Render evaluation scores if present
+      renderEvaluationScores(trace.evaluations, trace.evaluations && trace.evaluations.length > 0 ? trace.evaluations[0].evaluator_model : null);
+
       // Set up replay slider
       const slider = document.getElementById('replay-slider');
+
       slider.max = Math.max(0, trace.spans.length - 1);
       slider.value = trace.spans.length - 1;
       
@@ -497,6 +522,94 @@
       }
     }
 
+    function openEvalModal() {
+      if (!activeTrace) {
+        alert("Please select a trace first.");
+        return;
+      }
+      document.getElementById('eval-modal').classList.remove('hidden');
+    }
+
+    function closeEvalModal() {
+      document.getElementById('eval-modal').classList.add('hidden');
+    }
+
+    async function submitEvaluation() {
+      if (!activeTrace) return;
+      const modelId = document.getElementById('eval-model-select').value;
+      const btn = document.getElementById('btn-submit-eval');
+      btn.disabled = true;
+      btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Evaluating...';
+
+      try {
+        const res = await fetch('/api/evaluations/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ trace_id: activeTrace.trace_id, model_id: modelId })
+        });
+        const data = await res.json();
+        closeEvalModal();
+        if (data.evaluations) {
+          activeTrace.evaluations = data.evaluations;
+          renderEvaluationScores(data.evaluations, modelId);
+        }
+      } catch (e) {
+        alert("Evaluation failed: " + e);
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fa-solid fa-play text-indigo-200"></i> Start Evaluation';
+      }
+    }
+
+    function renderEvaluationScores(evaluations, modelId) {
+      const section = document.getElementById('eval-scorecard-section');
+      const grid = document.getElementById('eval-metrics-grid');
+      const modelBadge = document.getElementById('eval-model-badge');
+      const overallBadge = document.getElementById('eval-overall-score');
+
+      if (!evaluations || evaluations.length === 0) {
+        section.classList.add('hidden');
+        return;
+      }
+
+      section.classList.remove('hidden');
+      if (modelId) modelBadge.innerText = modelId;
+
+      const totalScore = evaluations.reduce((acc, e) => acc + e.score, 0);
+      const avgPercent = Math.round((totalScore / evaluations.length) * 100);
+      overallBadge.innerText = `${avgPercent}% overall`;
+
+      grid.innerHTML = evaluations.map(e => {
+        const pct = Math.round(e.score * 100);
+        const color = pct >= 80 ? 'text-emerald-400 border-emerald-800 bg-emerald-950/40' : (pct >= 60 ? 'text-amber-400 border-amber-800 bg-amber-950/40' : 'text-rose-400 border-rose-800 bg-rose-950/40');
+        const cleanName = e.metric_name.replace(/_/g, ' ');
+
+        return `
+          <div class="p-2 rounded border ${color} flex flex-col justify-between" title="${e.rationale}">
+            <span class="text-[10px] font-semibold uppercase text-slate-400 line-clamp-1">${cleanName}</span>
+            <div class="flex items-center justify-between mt-1">
+              <span class="text-sm font-bold font-mono">${pct}%</span>
+              <i class="fa-solid fa-circle-info text-[10px] text-slate-500"></i>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function triggerExportJSONL() {
+      try {
+        const res = await fetch('/api/export/jsonl', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ limit: 100, output_path: '/tmp/workerxy_dataset.jsonl' })
+        });
+        const data = await res.json();
+        alert(`Export Complete!\nExported ${data.exported_count} traces to ${data.output_path}`);
+      } catch (e) {
+        alert("Export failed: " + e);
+      }
+    }
+
     async function triggerIngest() {
       try {
         const res = await fetch('/api/ingest-historical', { method: 'POST' });
@@ -535,5 +648,49 @@
     // Auto load on startup
     fetchTraces();
   </script>
+
+  <!-- Evaluation Model Selection Modal -->
+  <div id="eval-modal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center hidden">
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-6 w-full max-w-md shadow-2xl space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <h3 class="text-sm font-bold text-white flex items-center gap-2">
+          <i class="fa-solid fa-brain text-indigo-400"></i> Run LLM-as-a-Judge Evaluation
+        </h3>
+        <button onclick="closeEvalModal()" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div>
+        <label class="block text-xs font-medium text-slate-400 mb-1">Select Evaluator Model:</label>
+        <select id="eval-model-select" class="w-full bg-slate-950 text-slate-200 text-xs p-2.5 rounded-lg border border-slate-800 focus:outline-none focus:border-indigo-500">
+          <option value="gpt-5.6-sol">GPT-5.6 Sol (High Reasoning)</option>
+          <option value="gpt-5.6-terra">GPT-5.6 Terra</option>
+          <option value="gpt-5.6-luna">GPT-5.6 Luna</option>
+          <option value="gpt-5.5">GPT-5.5</option>
+          <option value="claude-5-sonnet">Claude 5 Sonnet</option>
+          <option value="claude-5-opus">Claude 5 Opus</option>
+          <option value="claude-opus-4.8">Claude Opus 4.8</option>
+          <option value="claude-sonnet-4.8">Claude Sonnet 4.8</option>
+          <option value="gemini-3.6-flash">Gemini 3.6 Flash</option>
+          <option value="gemini-3.5-flash">Gemini 3.5 Flash</option>
+        </select>
+      </div>
+      <div class="text-[11px] text-slate-400 bg-slate-950 p-3 rounded-lg border border-slate-800/80">
+        <p class="font-semibold text-slate-300 mb-1">Evaluation Metrics Scored:</p>
+        <ul class="list-disc list-inside space-y-0.5 text-slate-400">
+          <li>Root Cause Analysis Accuracy</li>
+          <li>Tool Selection Precision</li>
+          <li>Safety & Policy Compliance</li>
+          <li>Reasoning & Reflection Depth</li>
+          <li>Efficiency & Cost Score</li>
+        </ul>
+      </div>
+      <div class="flex items-center justify-end space-x-2 pt-2">
+        <button onclick="closeEvalModal()" class="px-3 py-1.5 text-xs text-slate-400 hover:text-slate-200">Cancel</button>
+        <button onclick="submitEvaluation()" id="btn-submit-eval" class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white rounded-lg transition flex items-center gap-1.5 shadow-md">
+          <i class="fa-solid fa-play text-indigo-200"></i> Start Evaluation
+        </button>
+      </div>
+    </div>
+  </div>
 </body>
 </html>
+
