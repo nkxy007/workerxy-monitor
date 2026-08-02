@@ -1,8 +1,27 @@
+# Python Bytecode & Cache
 __pycache__/
 *.pyc
-*.egg-info/
+*.pyo
+*.pyd
 .pytest_cache/
 .benchmarks/
+
+# Build & Package Artifacts
+*.egg-info/
 build/
 dist/
+egg-info/
+
+# Environment & Local Storage
+.venv/
+env/
+venv/
+.python-version
 *.db
+*.sqlite
+*.sqlite3
+
+# Logs & Temporary Data
+*.log
+/tmp/
+.DS_Store

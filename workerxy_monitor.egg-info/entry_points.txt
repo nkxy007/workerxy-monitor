@@ -1,2 +1,0 @@
-[console_scripts]
-workerxy-monitor = workerxy_monitor.cli.main:main
