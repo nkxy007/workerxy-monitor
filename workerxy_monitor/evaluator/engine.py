@@ -9,9 +9,13 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import sys
 import time
 import uuid
+from pathlib import Path
 from typing import Any, Dict, List, Optional
+
 
 from workerxy_monitor.db.database import TraceDB, get_trace_db
 from workerxy_monitor.models.schema import Trace, EvaluationScore
@@ -53,11 +57,55 @@ CRITICAL: Respond ONLY with a valid JSON object matching this schema:
 """
 
 
+def ensure_credentials_loaded() -> None:
+    """Ensure ~/.net-deepagent/creds.json and workerxy creds.py keys are mapped into os.environ."""
+    creds_path = Path.home() / ".net-deepagent" / "creds.json"
+    if creds_path.exists():
+        try:
+            with open(creds_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                openai_key = data.get("OPENAI_KEY") or data.get("OPENAI_API_KEY")
+                if openai_key:
+                    os.environ["OPENAI_API_KEY"] = openai_key
+                    os.environ["OPENAI_KEY"] = openai_key
+
+                anthropic_key = data.get("ANTHROPIC_KEY") or data.get("ANTHROPIC_API_KEY")
+                if anthropic_key:
+                    os.environ["ANTHROPIC_API_KEY"] = anthropic_key
+                    os.environ["ANTHROPIC_KEY"] = anthropic_key
+
+                gemini_key = data.get("GEMINI_KEY") or data.get("GEMINI_KEYI") or data.get("GOOGLE_API_KEY")
+                if gemini_key:
+                    os.environ["GOOGLE_API_KEY"] = gemini_key
+                    os.environ["GEMINI_API_KEY"] = gemini_key
+                    os.environ["GEMINI_KEY"] = gemini_key
+
+                deepseek_key = data.get("DEEPSEEK_API_KEY")
+                if deepseek_key:
+                    os.environ["DEEPSEEK_API_KEY"] = deepseek_key
+
+                cerebras_key = data.get("CEREBRAS_API_KEY")
+                if cerebras_key:
+                    os.environ["CEREBRAS_API_KEY"] = cerebras_key
+        except Exception as e:
+            logger.warning(f"Failed to load credentials from {creds_path}: {e}")
+
+    # Ensure workerxy path is in sys.path
+    workerxy_dir = "/home/toffe/workspace/workerxy"
+    if workerxy_dir not in sys.path:
+        sys.path.insert(0, workerxy_dir)
+    try:
+        import creds  # noqa: F401
+    except Exception:
+        pass
+
+
 class EvaluatorEngine:
     """Invokes LLM judges to score execution traces across enterprise metrics."""
 
     def __init__(self, trace_db: Optional[TraceDB] = None) -> None:
         self.db = trace_db or get_trace_db()
+        ensure_credentials_loaded()
 
     async def evaluate_trace(
         self,
@@ -65,6 +113,7 @@ class EvaluatorEngine:
         model_id: str = "gpt-5.6-sol",
     ) -> List[EvaluationScore]:
         """Evaluate a specific trace by ID using the specified judge model."""
+        ensure_credentials_loaded()
         await self.db.initialize()
         trace = await self.db.get_trace(trace_id)
         if not trace:
@@ -100,20 +149,12 @@ class EvaluatorEngine:
 
     async def _call_llm_judge(self, transcript: str, model_id: str) -> Dict[str, Any]:
         """Invoke LangChain / LiteLLM provider model or return heuristic evaluation fallback."""
+        ensure_credentials_loaded()
         try:
-            import os
             from langchain_core.messages import SystemMessage, HumanMessage
             from utils.llm_provider import LLMFactory
 
-            # 1. Initialize credentials helper to load creds.py / vault / env vars into os.environ
-            try:
-                from utils.credentials_helper import get_helper, get_credential
-                get_helper()
-            except Exception:
-                def get_credential(k, default=None):
-                    return os.environ.get(k, default)
-
-            # 2. Check ModelRegistry first for pre-configured model entry
+            # Check ModelRegistry first for pre-configured model entry
             llm = None
             try:
                 from utils.model_registry import ModelRegistry
@@ -124,41 +165,23 @@ class EvaluatorEngine:
             except Exception as reg_err:
                 logger.debug(f"ModelRegistry lookup for '{model_id}' failed: {reg_err}")
 
-            # 3. Fallback: resolve API key explicitly and instantiate LLMFactory
+            # Fallback: resolve API key explicitly and instantiate LLMFactory
             if llm is None:
                 kwargs = {}
                 m_lower = model_id.lower()
 
                 if m_lower.startswith("gpt") or "openai" in m_lower:
-                    api_key = (
-                        get_credential("OPENAI_API_KEY")
-                        or get_credential("OPENAI_KEY")
-                        or os.environ.get("OPENAI_API_KEY")
-                        or os.environ.get("OPENAI_KEY")
-                    )
+                    api_key = os.environ.get("OPENAI_API_KEY") or os.environ.get("OPENAI_KEY")
                     if api_key:
                         kwargs["api_key"] = api_key
-                        os.environ["OPENAI_API_KEY"] = api_key
                 elif m_lower.startswith("claude") or "anthropic" in m_lower:
-                    api_key = (
-                        get_credential("ANTHROPIC_API_KEY")
-                        or get_credential("ANTHROPIC_KEY")
-                        or os.environ.get("ANTHROPIC_API_KEY")
-                        or os.environ.get("ANTHROPIC_KEY")
-                    )
+                    api_key = os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_KEY")
                     if api_key:
                         kwargs["api_key"] = api_key
-                        os.environ["ANTHROPIC_API_KEY"] = api_key
                 elif m_lower.startswith(("gemini", "google")):
-                    api_key = (
-                        get_credential("GOOGLE_API_KEY")
-                        or get_credential("GEMINI_KEY")
-                        or get_credential("GEMINI_API_KEY")
-                        or os.environ.get("GOOGLE_API_KEY")
-                    )
+                    api_key = os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_KEY") or os.environ.get("GEMINI_API_KEY")
                     if api_key:
                         kwargs["api_key"] = api_key
-                        os.environ["GOOGLE_API_KEY"] = api_key
 
                 llm = LLMFactory.get_llm(model_name=model_id, **kwargs)
 
@@ -179,6 +202,7 @@ class EvaluatorEngine:
         except Exception as e:
             logger.warning(f"LLM call to '{model_id}' failed ({e}). Returning structured rule-based evaluation.")
             return self._heuristic_fallback_evaluation(transcript)
+
 
 
     @staticmethod
