@@ -53,6 +53,10 @@
     </div>
 
     <div class="flex items-center space-x-3">
+      <button id="btn-auto-eval" onclick="toggleAutoEval()" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-300 rounded-md border border-slate-700 transition flex items-center gap-1.5">
+        <span class="w-2 h-2 rounded-full bg-slate-500" id="auto-eval-dot"></span>
+        <span id="auto-eval-label">Auto-Eval: Off</span>
+      </button>
       <button id="btn-live-sync" onclick="toggleLiveSync()" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-300 rounded-md border border-slate-700 transition flex items-center gap-1.5">
         <span class="w-2 h-2 rounded-full bg-slate-500" id="sync-dot"></span>
         <span id="sync-label">Live Sync: Off</span>
@@ -64,6 +68,7 @@
         <i class="fa-solid fa-arrows-rotate"></i> Refresh
       </button>
     </div>
+
   </header>
 
   <!-- Main Layout -->
@@ -262,8 +267,51 @@
       } catch (e) { console.error('Failed to load stats', e); }
     }
 
+    let autoEvalActive = localStorage.getItem('workerxy_auto_eval') === 'true';
+
+    function toggleAutoEval() {
+      autoEvalActive = !autoEvalActive;
+      localStorage.setItem('workerxy_auto_eval', autoEvalActive ? 'true' : 'false');
+      updateAutoEvalUI();
+      if (autoEvalActive) checkAutoEvaluations(allTraces);
+    }
+
+    function updateAutoEvalUI() {
+      const dot = document.getElementById('auto-eval-dot');
+      const label = document.getElementById('auto-eval-label');
+      const btn = document.getElementById('btn-auto-eval');
+      if (!dot || !label || !btn) return;
+
+      if (autoEvalActive) {
+        dot.className = "w-2 h-2 rounded-full bg-indigo-400 animate-pulse";
+        label.innerText = "Auto-Eval: On";
+        btn.className = "px-3 py-1.5 bg-indigo-950/80 hover:bg-indigo-900 text-xs font-medium text-indigo-300 rounded-md border border-indigo-700 transition flex items-center gap-1.5 shadow-sm";
+      } else {
+        dot.className = "w-2 h-2 rounded-full bg-slate-500";
+        label.innerText = "Auto-Eval: Off";
+        btn.className = "px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-300 rounded-md border border-slate-700 transition flex items-center gap-1.5";
+      }
+    }
+
+    async function checkAutoEvaluations(traces) {
+      if (!autoEvalActive || !traces) return;
+      const unevaluated = traces.filter(t => t.status === 'done' && (!t.evaluations || t.evaluations.length === 0));
+      for (const t of unevaluated.slice(0, 2)) {
+        try {
+          const res = await fetch('/api/evaluations/run', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ trace_id: t.trace_id, model_id: 'gpt-5.6-sol' })
+          });
+          const data = await res.json();
+          if (data.evaluations) t.evaluations = data.evaluations;
+        } catch (e) { console.error('Auto eval failed:', e); }
+      }
+    }
+
     // Fetch All Traces
     async function fetchTraces() {
+      updateAutoEvalUI();
       loadStats();
       const container = document.getElementById('traces-container');
       const srcFilter = document.getElementById('source-filter')?.value || '';
@@ -272,10 +320,12 @@
         const res = await fetch(url);
         allTraces = await res.json();
         filterTraces();
+        checkAutoEvaluations(allTraces);
       } catch (e) {
         container.innerHTML = `<div class="p-4 text-xs text-rose-400">Failed to load traces: ${e}</div>`;
       }
     }
+
 
 
     // Render Left Sidebar Trace List
