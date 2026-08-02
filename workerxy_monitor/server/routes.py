@@ -132,6 +132,138 @@ async def export_jsonl(payload: Dict[str, Any]):
     return {"status": "completed", "output_path": str(output_path), "exported_count": count}
 
 
+@router.get("/analytics/grouped-tasks")
+async def get_grouped_task_analytics():
+    """Group execution traces by task_input prompt to calculate progression and improvement deltas."""
+    db = get_trace_db()
+    await db.initialize()
+    traces = await db.list_traces(limit=1000)
+
+    prompt_groups: Dict[str, List[Any]] = {}
+    for summary_t in traces:
+        raw_prompt = summary_t.task_input.strip() if summary_t.task_input else ""
+        if not raw_prompt:
+            continue
+        key = " ".join(raw_prompt.split()).lower()
+        prompt_groups.setdefault(key, []).append(summary_t)
+
+    results = []
+    for key, group_summaries in prompt_groups.items():
+        full_group = []
+        for s_t in group_summaries:
+            t = await db.get_trace(s_t.trace_id)
+            if t:
+                full_group.append(t)
+
+        if not full_group:
+            continue
+
+        full_group.sort(key=lambda t: t.start_time)
+        original_prompt = full_group[0].task_input or key
+
+        runs = []
+        for t in full_group:
+            model_tag = "unknown"
+            for s in t.spans:
+                if s.model:
+                    model_tag = s.model
+                    break
+
+            scores_dict = {ev.metric_name: ev.score for ev in t.evaluations}
+            overall = (
+                sum(scores_dict.values()) / len(scores_dict)
+                if scores_dict
+                else None
+            )
+
+            runs.append({
+                "trace_id": t.trace_id,
+                "timestamp": t.start_time,
+                "status": t.status.value if hasattr(t.status, "value") else str(t.status),
+                "serving_model": model_tag,
+                "duration_seconds": t.duration_seconds,
+                "total_tokens": t.total_tokens,
+                "total_cost_usd": t.total_cost_usd,
+                "scores": scores_dict,
+                "overall_score": round(overall, 4) if overall is not None else None,
+            })
+
+        evaluated_runs = [r for r in runs if r["overall_score"] is not None]
+        delta = 0.0
+        if len(evaluated_runs) >= 2:
+            first_score = evaluated_runs[0]["overall_score"]
+            last_score = evaluated_runs[-1]["overall_score"]
+            delta = round(last_score - first_score, 4)
+
+        results.append({
+            "task_input": original_prompt,
+            "total_runs": len(full_group),
+            "improvement_delta": delta,
+            "runs": runs,
+        })
+
+    results.sort(key=lambda x: x["total_runs"], reverse=True)
+    return {"groups": results}
+
+
+@router.get("/analytics/model-performance")
+async def get_model_performance_analytics():
+    """Aggregate evaluation scores, cost, latency, and tokens grouped by serving model."""
+    db = get_trace_db()
+    await db.initialize()
+    traces = await db.list_traces(limit=1000)
+
+    model_groups: Dict[str, List[Any]] = {}
+    for summary_t in traces:
+        full_t = await db.get_trace(summary_t.trace_id)
+        if not full_t:
+            continue
+
+        model_tag = "default"
+        for s in full_t.spans:
+            if s.model:
+                model_tag = s.model
+                break
+
+        model_groups.setdefault(model_tag, []).append(full_t)
+
+    leaderboard = []
+    for model_name, model_traces in model_groups.items():
+        total_tasks = len(model_traces)
+        total_tokens = sum(t.total_tokens for t in model_traces)
+        total_cost = sum(t.total_cost_usd for t in model_traces)
+        durations = [t.duration_seconds for t in model_traces if t.duration_seconds]
+        avg_duration = sum(durations) / len(durations) if durations else 0.0
+
+        metric_scores: Dict[str, List[float]] = {}
+        for t in model_traces:
+            for ev in t.evaluations:
+                metric_scores.setdefault(ev.metric_name, []).append(ev.score)
+
+        avg_metrics = {}
+        for m_name, score_list in metric_scores.items():
+            avg_metrics[m_name] = round(sum(score_list) / len(score_list), 4)
+
+        overall_avg = (
+            round(sum(avg_metrics.values()) / len(avg_metrics), 4)
+            if avg_metrics
+            else 0.0
+        )
+
+        leaderboard.append({
+            "serving_model": model_name,
+            "total_tasks": total_tasks,
+            "overall_avg_score": overall_avg,
+            "average_scores": avg_metrics,
+            "avg_tokens": round(total_tokens / total_tasks, 1) if total_tasks else 0,
+            "avg_cost_usd": round(total_cost / total_tasks, 4) if total_tasks else 0.0,
+            "avg_duration_seconds": round(avg_duration, 2),
+        })
+
+    leaderboard.sort(key=lambda x: x["overall_avg_score"], reverse=True)
+    return {"leaderboard": leaderboard}
+
+
 @router.get("/stats")
 async def get_stats():
     """Get database aggregate statistics."""
@@ -150,4 +282,5 @@ async def get_stats():
         "total_cost_usd": round(total_cost, 4),
         "error_count": total_errors,
     }
+
 

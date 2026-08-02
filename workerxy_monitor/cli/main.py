@@ -175,6 +175,81 @@ def evaluate(trace_id: str, model: str):
 
 
 @main.command()
+def benchmarks():
+    """Display task input groups and score improvement deltas across execution runs."""
+    async def _run():
+        from workerxy_monitor.server.routes import get_grouped_task_analytics
+        data = await get_grouped_task_analytics()
+        groups = data.get("groups", [])
+
+        if not groups:
+            console.print("[yellow]No task benchmark groups found.[/yellow]")
+            return
+
+        table = Table(title="WorkerXY Task Prompt Progression & Benchmarks", border_style="cyan")
+        table.add_column("Task Prompt", style="white", max_width=45)
+        table.add_column("Runs", justify="right", style="cyan")
+        table.add_column("Latest Score", justify="right", style="bold green")
+        table.add_column("Delta", justify="right", style="bold magenta")
+        table.add_column("Latest Model", style="yellow")
+
+        for g in groups[:15]:
+            runs = g["runs"]
+            latest = runs[-1] if runs else {}
+            latest_score_str = f"{latest.get('overall_score', 0.0):.2f}" if latest.get('overall_score') is not None else "-"
+            delta_val = g.get("improvement_delta", 0.0)
+            delta_str = f"+{delta_val:.2f}" if delta_val > 0 else f"{delta_val:.2f}"
+
+            table.add_row(
+                g["task_input"][:45],
+                str(g["total_runs"]),
+                latest_score_str,
+                delta_str,
+                latest.get("serving_model", "-")
+            )
+
+        console.print(table)
+
+    asyncio.run(_run())
+
+
+@main.command()
+def compare_models():
+    """Compare evaluation metrics and costs per serving model."""
+    async def _run():
+        from workerxy_monitor.server.routes import get_model_performance_analytics
+        data = await get_model_performance_analytics()
+        leaderboard = data.get("leaderboard", [])
+
+        if not leaderboard:
+            console.print("[yellow]No serving model data recorded.[/yellow]")
+            return
+
+        table = Table(title="Serving Model Performance Leaderboard", border_style="green")
+        table.add_column("Serving Model", style="bold cyan")
+        table.add_column("Tasks", justify="right")
+        table.add_column("Overall Avg", justify="right", style="bold green")
+        table.add_column("Avg Tokens", justify="right")
+        table.add_column("Avg Cost (USD)", justify="right")
+        table.add_column("Avg Latency", justify="right")
+
+        for m in leaderboard:
+            table.add_row(
+                m["serving_model"],
+                str(m["total_tasks"]),
+                f"{m['overall_avg_score'] * 100:.1f}%",
+                f"{m['avg_tokens']:,}",
+                f"${m['avg_cost_usd']:.4f}",
+                f"{m['avg_duration_seconds']:.2f}s"
+            )
+
+        console.print(table)
+
+    asyncio.run(_run())
+
+
+
+@main.command()
 @click.option("--output", default="/tmp/workerxy_dataset.jsonl", help="Output JSONL filepath.")
 @click.option("--limit", default=100, help="Max traces to export.")
 def export(output: str, limit: int):
@@ -194,6 +269,7 @@ def export(output: str, limit: int):
 @click.option("--host", default="0.0.0.0", help="Host address to bind.")
 @click.option("--port", default=8000, type=int, help="Port to listen on.")
 def server(host: str, port: int):
+
     """Launch the WorkerXY Monitor FastAPI Telemetry Server and Web GUI."""
     import uvicorn
     console.print(f"[bold green]🚀 Starting WorkerXY Monitor Server at http://{host}:{port}[/bold green]")

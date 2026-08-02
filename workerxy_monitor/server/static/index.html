@@ -41,7 +41,17 @@
         </h1>
         <p class="text-xs text-slate-400">Enterprise Agent Tracing, Replay & Evaluation Platform</p>
       </div>
+      <!-- Navigation Tabs -->
+      <div class="flex items-center space-x-1 bg-slate-950 p-1 rounded-lg border border-slate-800 ml-4">
+        <button id="tab-traces" onclick="switchView('traces')" class="px-3 py-1 text-xs font-semibold rounded-md bg-sky-950 text-sky-400 border border-sky-800 flex items-center gap-1.5">
+          <i class="fa-solid fa-timeline"></i> Traces & Replay
+        </button>
+        <button id="tab-analytics" onclick="switchView('analytics')" class="px-3 py-1 text-xs font-semibold rounded-md text-slate-400 hover:text-slate-200 flex items-center gap-1.5">
+          <i class="fa-solid fa-chart-line"></i> Task Benchmarks & Analytics
+        </button>
+      </div>
     </div>
+
 
     <!-- Stats Bar -->
     <div class="hidden md:flex items-center space-x-6 text-xs bg-slate-950 px-4 py-2 rounded-lg border border-slate-800">
@@ -72,7 +82,8 @@
   </header>
 
   <!-- Main Layout -->
-  <div class="flex-1 flex overflow-hidden">
+  <div id="view-traces-container" class="flex-1 flex overflow-hidden">
+
 
     <!-- Left Sidebar: Traces List -->
     <aside class="w-80 md:w-96 bg-slate-900 border-r border-slate-800 flex flex-col">
@@ -222,9 +233,57 @@
 
       </div>
 
-    </main>
+  </div>
+
+  <!-- Analytics & Benchmarks View -->
+  <div id="view-analytics-container" class="flex-1 flex flex-col p-6 overflow-y-auto bg-slate-950 hidden space-y-6">
+    
+    <!-- Top Section: Serving Model Leaderboard -->
+    <div>
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="text-sm font-bold text-white flex items-center gap-2">
+          <i class="fa-solid fa-trophy text-amber-400"></i> Serving Model Performance Leaderboard
+        </h2>
+        <span class="text-xs text-slate-500">Aggregated metrics per model used within agents</span>
+      </div>
+      <div id="analytics-model-leaderboard" class="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div class="p-6 text-center text-slate-500 text-xs bg-slate-900 rounded-lg border border-slate-800">Loading model performance leaderboard...</div>
+      </div>
+    </div>
+
+    <!-- Bottom Section: Task Prompt Benchmarks & Improvement Deltas -->
+    <div>
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="text-sm font-bold text-white flex items-center gap-2">
+          <i class="fa-solid fa-list-check text-sky-400"></i> Task Prompt Benchmarks & Score Progression
+        </h2>
+        <button onclick="loadAnalyticsData()" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 rounded border border-slate-700 transition">
+          <i class="fa-solid fa-arrows-rotate"></i> Refresh Analytics
+        </button>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-xl">
+        <table class="w-full text-left text-xs">
+          <thead class="bg-slate-950 text-slate-400 font-semibold border-b border-slate-800 uppercase text-[10px]">
+            <tr>
+              <th class="p-3">Task Input Prompt</th>
+              <th class="p-3 text-center">Total Runs</th>
+              <th class="p-3 text-center">Initial Score</th>
+              <th class="p-3 text-center">Latest Score</th>
+              <th class="p-3 text-center">Improvement Delta</th>
+              <th class="p-3 text-center">Progression</th>
+            </tr>
+          </thead>
+          <tbody id="analytics-tasks-table" class="divide-y divide-slate-800/60 text-slate-300 font-mono">
+            <tr>
+              <td colspan="6" class="p-8 text-center text-slate-500 text-xs font-sans">Loading task prompt benchmarks...</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
 
   </div>
+
 
   <script>
     let allTraces = [];
@@ -232,6 +291,120 @@
     let selectedSpanId = null;
     let replayInterval = null;
     let isPlaying = false;
+    let currentView = 'traces';
+
+    function switchView(view) {
+      currentView = view;
+      const tracesCont = document.getElementById('view-traces-container');
+      const analyticsCont = document.getElementById('view-analytics-container');
+      const tabTraces = document.getElementById('tab-traces');
+      const tabAnalytics = document.getElementById('tab-analytics');
+
+      if (view === 'analytics') {
+        tracesCont.classList.add('hidden');
+        analyticsCont.classList.remove('hidden');
+        tabTraces.className = "px-3 py-1 text-xs font-semibold rounded-md text-slate-400 hover:text-slate-200 flex items-center gap-1.5";
+        tabAnalytics.className = "px-3 py-1 text-xs font-semibold rounded-md bg-sky-950 text-sky-400 border border-sky-800 flex items-center gap-1.5";
+        loadAnalyticsData();
+      } else {
+        analyticsCont.classList.add('hidden');
+        tracesCont.classList.remove('hidden');
+        tabTraces.className = "px-3 py-1 text-xs font-semibold rounded-md bg-sky-950 text-sky-400 border border-sky-800 flex items-center gap-1.5";
+        tabAnalytics.className = "px-3 py-1 text-xs font-semibold rounded-md text-slate-400 hover:text-slate-200 flex items-center gap-1.5";
+      }
+    }
+
+    async function loadAnalyticsData() {
+      try {
+        const [modelsRes, tasksRes] = await Promise.all([
+          fetch('/api/analytics/model-performance'),
+          fetch('/api/analytics/grouped-tasks')
+        ]);
+        const modelsData = await modelsRes.json();
+        const tasksData = await tasksRes.json();
+
+        renderModelLeaderboard(modelsData.leaderboard || []);
+        renderTaskBenchmarks(tasksData.groups || []);
+      } catch (e) {
+        console.error('Failed to load analytics', e);
+      }
+    }
+
+    function renderModelLeaderboard(models) {
+      const container = document.getElementById('analytics-model-leaderboard');
+      if (!models || models.length === 0) {
+        container.innerHTML = '<div class="p-6 text-center text-slate-500 text-xs bg-slate-900 rounded-lg border border-slate-800 col-span-3">No serving model benchmarks recorded.</div>';
+        return;
+      }
+
+      container.innerHTML = models.map((m, idx) => {
+        const overallPct = Math.round(m.overall_avg_score * 100);
+        const rankBadge = idx === 0 ? '<span class="px-2 py-0.5 text-[10px] bg-amber-950 text-amber-400 border border-amber-800 rounded-full font-bold">#1 Top Model</span>' : `#${idx + 1}`;
+
+        return `
+          <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col justify-between shadow-lg">
+            <div>
+              <div class="flex items-center justify-between mb-2">
+                <span class="font-mono text-xs font-bold text-sky-400">${m.serving_model}</span>
+                ${rankBadge}
+              </div>
+              <div class="text-2xl font-bold text-emerald-400 font-mono mb-3">${overallPct}% <span class="text-xs text-slate-500 font-sans font-normal">avg score</span></div>
+              <div class="grid grid-cols-2 gap-2 text-[11px] text-slate-400 border-t border-b border-slate-800 py-2.5 my-2">
+                <div>Tasks: <span class="font-mono text-slate-200 font-semibold">${m.total_tasks}</span></div>
+                <div>Cost/Task: <span class="font-mono text-slate-200 font-semibold">$${m.avg_cost_usd.toFixed(4)}</span></div>
+                <div>Tokens/Task: <span class="font-mono text-slate-200 font-semibold">${m.avg_tokens.toLocaleString()}</span></div>
+                <div>Avg Latency: <span class="font-mono text-slate-200 font-semibold">${m.avg_duration_seconds}s</span></div>
+              </div>
+            </div>
+            <div class="text-[10px] text-slate-500 space-y-1 mt-1">
+              ${Object.entries(m.average_scores || {}).map(([k, v]) => `
+                <div class="flex items-center justify-between">
+                  <span class="capitalize">${k.replace(/_/g, ' ')}:</span>
+                  <span class="font-mono font-semibold ${v >= 0.8 ? 'text-emerald-400' : 'text-amber-400'}">${Math.round(v * 100)}%</span>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function renderTaskBenchmarks(groups) {
+      const container = document.getElementById('analytics-tasks-table');
+      if (!groups || groups.length === 0) {
+        container.innerHTML = '<tr><td colspan="6" class="p-8 text-center text-slate-500 text-xs font-sans">No prompt benchmark groups recorded yet.</td></tr>';
+        return;
+      }
+
+      container.innerHTML = groups.map(g => {
+        const runs = g.runs || [];
+        const evalRuns = runs.filter(r => r.overall_score !== null);
+        const initScore = evalRuns.length > 0 ? Math.round(evalRuns[0].overall_score * 100) + '%' : '-';
+        const lastScore = evalRuns.length > 0 ? Math.round(evalRuns[evalRuns.length - 1].overall_score * 100) + '%' : '-';
+        
+        const delta = g.improvement_delta;
+        let deltaBadge = '<span class="text-slate-500">0%</span>';
+        if (delta > 0) {
+          deltaBadge = `<span class="px-2 py-0.5 text-[10px] bg-emerald-950 text-emerald-400 border border-emerald-800 rounded-full font-bold">+${Math.round(delta * 100)}% Improved</span>`;
+        } else if (delta < 0) {
+          deltaBadge = `<span class="px-2 py-0.5 text-[10px] bg-rose-950 text-rose-400 border border-rose-800 rounded-full font-bold">${Math.round(delta * 100)}% Regressed</span>`;
+        }
+
+        return `
+          <tr class="hover:bg-slate-800/50">
+            <td class="p-3 font-sans text-slate-200 text-xs font-medium max-w-xs truncate" title="${g.task_input}">${g.task_input}</td>
+            <td class="p-3 text-center text-sky-400 font-bold">${g.total_runs}</td>
+            <td class="p-3 text-center">${initScore}</td>
+            <td class="p-3 text-center text-emerald-400 font-bold">${lastScore}</td>
+            <td class="p-3 text-center">${deltaBadge}</td>
+            <td class="p-3 text-center font-sans">
+              <button onclick="switchView('traces')" class="text-[11px] text-sky-400 hover:underline">Inspect Runs</button>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
 
     let liveSyncInterval = null;
 
