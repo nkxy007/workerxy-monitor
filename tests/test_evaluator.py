@@ -109,3 +109,31 @@ async def test_jsonl_exporter(sample_trace):
         record = json.loads(lines[0])
         assert record["trace_id"] == "test-trace-1"
         assert len(record["messages"]) >= 2
+
+
+def test_transcript_serializer_unpacks_repr_and_tool_outputs():
+    t = Trace(
+        trace_id="test-repr-trace",
+        session_id="session-repr",
+        task_input="ping test",
+        task_output="Pong received",
+        source="streamlit_ui",
+        status=SpanStatus.DONE,
+        start_time=200.0,
+    )
+    s_tool = Span(
+        span_id="s-tool-repr",
+        trace_id="test-repr-trace",
+        name="execute_shell_command",
+        kind=SpanKind.TOOL,
+        status=SpanStatus.DONE,
+        start_time=201.0,
+        input_payload={"command": "ping -c 4 8.8.8.8"},
+        output_payload="content='64 bytes from 8.8.8.8: seq=1 ttl=118' additional_kwargs={} response_metadata={}",
+    )
+    t.spans.append(s_tool)
+    transcript = TraceTranscriptSerializer.serialize(t)
+    assert "Tool [execute_shell_command]:" in transcript
+    assert "64 bytes from 8.8.8.8: seq=1 ttl=118" in transcript
+    assert "additional_kwargs" not in transcript
+

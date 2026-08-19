@@ -233,18 +233,41 @@ class HistoricalDataIngestor:
                     raw_tools = t_dict.get("tool_outputs")
                     if raw_tools:
                         try:
-                            tool_names = json.loads(raw_tools)
-                            if isinstance(tool_names, list):
-                                for idx, tool_name in enumerate(tool_names):
+                            tools_list = json.loads(raw_tools) if isinstance(raw_tools, str) else raw_tools
+                            if isinstance(tools_list, list):
+                                for idx, tool_item in enumerate(tools_list):
+                                    t_name = "tool"
+                                    t_inp = None
+                                    t_out = None
+
+                                    if isinstance(tool_item, dict):
+                                        t_name = tool_item.get("name") or tool_item.get("tool") or tool_item.get("tool_name") or "tool"
+                                        t_inp = tool_item.get("args") or tool_item.get("input") or tool_item.get("arguments")
+                                        t_out = tool_item.get("output") or tool_item.get("result") or tool_item.get("response")
+                                    elif isinstance(tool_item, str):
+                                        if tool_item.strip().startswith("{") and tool_item.strip().endswith("}"):
+                                            try:
+                                                parsed_t = json.loads(tool_item)
+                                                if isinstance(parsed_t, dict):
+                                                    t_name = parsed_t.get("name") or parsed_t.get("tool") or "tool"
+                                                    t_inp = parsed_t.get("args") or parsed_t.get("input")
+                                                    t_out = parsed_t.get("output") or parsed_t.get("result")
+                                            except Exception:
+                                                t_name = tool_item
+                                        else:
+                                            t_name = tool_item
+
                                     t_span = Span(
                                         span_id=f"tool_{task_id}_{idx}",
                                         trace_id=task_id,
                                         parent_span_id=span.span_id,
-                                        name=str(tool_name),
+                                        name=str(t_name),
                                         kind=SpanKind.TOOL,
                                         status=SpanStatus.DONE,
                                         start_time=start_time + (idx * 0.1),
                                         end_time=start_time + (idx * 0.1) + 0.1,
+                                        input_payload=t_inp,
+                                        output_payload=t_out,
                                     )
                                     trace.spans.append(t_span)
                         except Exception:

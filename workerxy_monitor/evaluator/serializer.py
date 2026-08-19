@@ -43,6 +43,23 @@ class TraceTranscriptSerializer:
                 return "-"
             if isinstance(payload, (dict, list)):
                 return json.dumps(payload, indent=2)
+            if isinstance(payload, str):
+                s = payload.strip()
+                if (s.startswith("{") and s.endswith("}")) or (s.startswith("[") and s.endswith("]")):
+                    try:
+                        parsed = json.loads(s)
+                        return json.dumps(parsed, indent=2)
+                    except Exception:
+                        pass
+                if "content=" in s:
+                    import re
+                    m = re.search(r"content=(?:'|\")(.*?)(?:'|\")", s, re.DOTALL)
+                    if m:
+                        try:
+                            return m.group(1).encode().decode("unicode_escape", errors="ignore")
+                        except Exception:
+                            return m.group(1)
+                return payload
             return str(payload)
 
         def _render_span(span: Span, depth: int = 0) -> None:
