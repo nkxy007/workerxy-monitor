@@ -16,6 +16,7 @@ logger = logging.getLogger("workerxy_monitor.db")
 
 _DEFAULT_MONITOR_DB = Path.home() / ".workerxy_monitor" / "db" / "workerxy_traces.db"
 _DEFAULT_WORKERXY_DB = Path.home() / ".workerxy" / "db" / "workerxy_traces.db"
+_DEFAULT_NET_DEEPAGENT_DB = Path.home() / ".net-deepagent" / "traces" / "workerxy_traces.db"
 
 
 def _safe_json_loads(val: Optional[str], default: Any = None) -> Any:
@@ -44,6 +45,8 @@ def _safe_json_loads_dict(val: Optional[str]) -> Dict[str, Any]:
 
 
 def resolve_default_db_path() -> Path:
+    if _DEFAULT_NET_DEEPAGENT_DB.exists() and _DEFAULT_NET_DEEPAGENT_DB.stat().st_size > 0:
+        return _DEFAULT_NET_DEEPAGENT_DB
     if _DEFAULT_MONITOR_DB.exists() and _DEFAULT_MONITOR_DB.stat().st_size > 0:
         return _DEFAULT_MONITOR_DB
     if _DEFAULT_WORKERXY_DB.exists() and _DEFAULT_WORKERXY_DB.stat().st_size > 0:
@@ -115,6 +118,20 @@ class TraceDB:
                     metadata_json   TEXT,
                     FOREIGN KEY(trace_id) REFERENCES traces(trace_id)
                 );
+
+                CREATE TABLE IF NOT EXISTS session_token_usage (
+                    session_id          TEXT NOT NULL,
+                    model               TEXT NOT NULL,
+                    agent_name          TEXT NOT NULL DEFAULT 'main_agent',
+                    prompt_tokens       INTEGER DEFAULT 0,
+                    completion_tokens   INTEGER DEFAULT 0,
+                    total_tokens        INTEGER DEFAULT 0,
+                    cost_usd            REAL DEFAULT 0.0,
+                    calls_count         INTEGER DEFAULT 0,
+                    last_updated        REAL NOT NULL,
+                    PRIMARY KEY (session_id, model, agent_name)
+                );
+                CREATE INDEX IF NOT EXISTS idx_session_token_usage_session ON session_token_usage(session_id);
             """)
             await conn.commit()
         logger.debug(f"[TraceDB] Initialized at {self.db_path}")
@@ -312,15 +329,222 @@ class TraceDB:
                     trace.evaluations.append(score)
 
             trace.calculate_totals()
+
+            # Build subagent and model token breakdown from spans
+            by_agent: Dict[str, Dict[str, Any]] = {}
+            by_model: Dict[str, Dict[str, Any]] = {}
+            for s in trace.spans:
+                ag = s.agent_name or s.name or "main_agent"
+                m = s.model or "unknown"
+                if s.total_tokens > 0 or s.cost_usd > 0:
+                    if ag not in by_agent:
+                        by_agent[ag] = {
+                            "agent_name": ag,
+                            "model": m,
+                            "prompt_tokens": 0,
+                            "completion_tokens": 0,
+                            "total_tokens": 0,
+                            "cost_usd": 0.0,
+                            "calls_count": 0,
+                        }
+                    by_agent[ag]["prompt_tokens"] += s.prompt_tokens
+                    by_agent[ag]["completion_tokens"] += s.completion_tokens
+                    by_agent[ag]["total_tokens"] += s.total_tokens
+                    by_agent[ag]["cost_usd"] = round(by_agent[ag]["cost_usd"] + s.cost_usd, 6)
+                    by_agent[ag]["calls_count"] += 1
+                    if m != "unknown":
+                        by_agent[ag]["model"] = m
+
+                    if m not in by_model:
+                        by_model[m] = {
+                            "model": m,
+                            "prompt_tokens": 0,
+                            "completion_tokens": 0,
+                            "total_tokens": 0,
+                            "cost_usd": 0.0,
+                            "calls_count": 0,
+                        }
+                    by_model[m]["prompt_tokens"] += s.prompt_tokens
+                    by_model[m]["completion_tokens"] += s.completion_tokens
+                    by_model[m]["total_tokens"] += s.total_tokens
+                    by_model[m]["cost_usd"] = round(by_model[m]["cost_usd"] + s.cost_usd, 6)
+                    by_model[m]["calls_count"] += 1
+
+            # Augment from session_token_usage if spans didn't have full breakdown
+            if not by_agent and trace.session_id:
+                sess_summary = await self.get_session_token_summary(trace.session_id)
+                if sess_summary and sess_summary.get("total_tokens", 0) > 0:
+                    by_agent = sess_summary.get("by_agent", {})
+                    by_model = sess_summary.get("by_model", {})
+                    if trace.total_tokens == 0:
+                        trace.prompt_tokens = sess_summary.get("prompt_tokens", 0)
+                        trace.completion_tokens = sess_summary.get("completion_tokens", 0)
+                        trace.total_tokens = sess_summary.get("total_tokens", 0)
+                        trace.total_cost_usd = sess_summary.get("estimated_cost_usd", 0.0)
+
+            trace.token_breakdown = {
+                "prompt_tokens": trace.prompt_tokens,
+                "completion_tokens": trace.completion_tokens,
+                "total_tokens": trace.total_tokens,
+                "total_cost_usd": trace.total_cost_usd,
+                "by_agent": by_agent,
+                "by_model": by_model,
+            }
+
             return trace
 
-    async def list_traces(self, limit: int = 50, offset: int = 0) -> List[Trace]:
-        """List summary Trace records ordered by start_time descending."""
+    async def record_session_tokens(
+        self,
+        session_id: str,
+        model: str,
+        agent_name: str = "main_agent",
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        cost_usd: float = 0.0,
+        timestamp: Optional[float] = None,
+    ) -> None:
+        """Record or accumulate session token metrics in session_token_usage table."""
+        if not session_id or not model:
+            return
+        import time
+        t = timestamp if timestamp is not None else time.time()
+        total_tokens = max(0, prompt_tokens) + max(0, completion_tokens)
+        prompt_tok = max(0, prompt_tokens)
+        comp_tok = max(0, completion_tokens)
+        cost = max(0.0, cost_usd)
+        agent = agent_name or "main_agent"
+
+        async with aiosqlite.connect(self.db_path) as conn:
+            await conn.execute(
+                """
+                INSERT INTO session_token_usage (
+                    session_id, model, agent_name, prompt_tokens,
+                    completion_tokens, total_tokens, cost_usd, calls_count, last_updated
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+                ON CONFLICT(session_id, model, agent_name) DO UPDATE SET
+                    prompt_tokens     = session_token_usage.prompt_tokens + excluded.prompt_tokens,
+                    completion_tokens = session_token_usage.completion_tokens + excluded.completion_tokens,
+                    total_tokens      = session_token_usage.total_tokens + excluded.total_tokens,
+                    cost_usd          = session_token_usage.cost_usd + excluded.cost_usd,
+                    calls_count       = session_token_usage.calls_count + 1,
+                    last_updated      = excluded.last_updated
+                """,
+                (session_id, model, agent, prompt_tok, comp_tok, total_tokens, cost, t),
+            )
+            await conn.commit()
+
+    async def get_session_token_summary(self, session_id: str) -> Dict[str, Any]:
+        """Return aggregated token and cost breakdown for a session."""
+        if not self.db_path.exists():
+            return {
+                "session_id": session_id,
+                "total_tokens": 0,
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "estimated_cost_usd": 0.0,
+                "by_model": {},
+                "by_agent": {},
+            }
         async with aiosqlite.connect(self.db_path) as conn:
             conn.row_factory = aiosqlite.Row
             async with conn.execute(
-                "SELECT * FROM traces ORDER BY start_time DESC LIMIT ? OFFSET ?", (limit, offset)
+                """
+                SELECT model, agent_name, prompt_tokens, completion_tokens, total_tokens, cost_usd, calls_count
+                FROM session_token_usage
+                WHERE session_id = ?
+                """,
+                (session_id,),
             ) as cursor:
+                rows = await cursor.fetchall()
+
+            total_tokens = 0
+            prompt_tokens = 0
+            completion_tokens = 0
+            total_cost_usd = 0.0
+            by_model: Dict[str, Dict[str, Any]] = {}
+            by_agent: Dict[str, Dict[str, Any]] = {}
+
+            for r in rows:
+                m = r["model"]
+                a = r["agent_name"]
+                p = r["prompt_tokens"]
+                c = r["completion_tokens"]
+                tot = r["total_tokens"]
+                cost = r["cost_usd"]
+                calls = r["calls_count"]
+
+                total_tokens += tot
+                prompt_tokens += p
+                completion_tokens += c
+                total_cost_usd += cost
+
+                if m not in by_model:
+                    by_model[m] = {
+                        "prompt_tokens": 0,
+                        "completion_tokens": 0,
+                        "total_tokens": 0,
+                        "estimated_cost_usd": 0.0,
+                        "calls_count": 0,
+                    }
+                by_model[m]["prompt_tokens"] += p
+                by_model[m]["completion_tokens"] += c
+                by_model[m]["total_tokens"] += tot
+                by_model[m]["estimated_cost_usd"] = round(by_model[m]["estimated_cost_usd"] + cost, 6)
+                by_model[m]["calls_count"] += calls
+
+                if a not in by_agent:
+                    by_agent[a] = {
+                        "model": m,
+                        "prompt_tokens": 0,
+                        "completion_tokens": 0,
+                        "total_tokens": 0,
+                        "cost_usd": 0.0,
+                        "calls_count": 0,
+                    }
+                by_agent[a]["prompt_tokens"] += p
+                by_agent[a]["completion_tokens"] += c
+                by_agent[a]["total_tokens"] += tot
+                by_agent[a]["cost_usd"] = round(by_agent[a]["cost_usd"] + cost, 6)
+                by_agent[a]["calls_count"] += calls
+
+            return {
+                "session_id": session_id,
+                "total_tokens": total_tokens,
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "estimated_cost_usd": round(total_cost_usd, 6),
+                "by_model": by_model,
+                "by_agent": by_agent,
+            }
+
+    async def list_traces(
+        self,
+        limit: int = 50,
+        offset: int = 0,
+        source: Optional[str] = None,
+        status: Optional[str] = None,
+    ) -> List[Trace]:
+        """List summary Trace records ordered by start_time descending with optional SQL filtering."""
+        query = "SELECT * FROM traces"
+        params: List[Any] = []
+        conditions: List[str] = []
+
+        if source:
+            conditions.append("source LIKE ?")
+            params.append(f"%{source}%")
+        if status:
+            conditions.append("status = ?")
+            params.append(status.lower())
+
+        if conditions:
+            query += " WHERE " + " AND ".join(conditions)
+
+        query += " ORDER BY start_time DESC LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+
+        async with aiosqlite.connect(self.db_path) as conn:
+            conn.row_factory = aiosqlite.Row
+            async with conn.execute(query, tuple(params)) as cursor:
                 rows = await cursor.fetchall()
                 results = []
                 for row in rows:

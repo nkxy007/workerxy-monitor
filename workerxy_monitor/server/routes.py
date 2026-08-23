@@ -24,7 +24,7 @@ async def health_check():
 
 @router.get("/traces", response_model=List[Trace])
 async def list_traces(
-    limit: int = Query(default=50, ge=1, le=500),
+    limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     source: Optional[str] = Query(default=None),
     status: Optional[str] = Query(default=None),
@@ -32,15 +32,7 @@ async def list_traces(
     """List agent execution traces with optional source and status filtering."""
     db = get_trace_db()
     await db.initialize()
-    traces = await db.list_traces(limit=limit, offset=offset)
-
-    if source:
-        traces = [t for t in traces if source.lower() in t.source.lower()]
-    if status:
-        traces = [t for t in traces if t.status.value.lower() == status.lower()]
-
-    return traces
-
+    return await db.list_traces(limit=limit, offset=offset, source=source, status=status)
 
 
 @router.get("/traces/{trace_id}", response_model=Trace)
@@ -58,7 +50,42 @@ async def get_trace(trace_id: str):
 
     if not trace:
         raise HTTPException(status_code=404, detail=f"Trace '{trace_id}' not found.")
+
+    if (trace.total_tokens == 0 or trace.total_cost_usd == 0.0) and trace.session_id:
+        summary = await db.get_session_token_summary(trace.session_id)
+        if summary and summary.get("total_tokens", 0) > 0:
+            if trace.total_tokens == 0:
+                trace.total_tokens = summary["total_tokens"]
+            if trace.total_cost_usd == 0.0:
+                trace.total_cost_usd = summary["estimated_cost_usd"]
+
     return trace
+
+
+@router.get("/sessions/{session_id}/cost")
+async def get_session_cost(session_id: str):
+    """Get aggregated token usage and USD cost breakdown for a session."""
+    db = get_trace_db()
+    await db.initialize()
+    summary = await db.get_session_token_summary(session_id)
+    return summary
+
+
+@router.get("/analytics/costs")
+async def get_cost_analytics():
+    """Get cost and token analytics across all ingested traces."""
+    db = get_trace_db()
+    await db.initialize()
+    traces = await db.list_traces(limit=1000)
+    total_cost = sum(t.total_cost_usd for t in traces)
+    total_tokens = sum(t.total_tokens for t in traces)
+    avg_cost = (total_cost / len(traces)) if traces else 0.0
+    return {
+        "total_traces": len(traces),
+        "total_cost_usd": round(total_cost, 6),
+        "total_tokens": total_tokens,
+        "avg_cost_per_task_usd": round(avg_cost, 6),
+    }
 
 
 @router.post("/traces/ingest-event")

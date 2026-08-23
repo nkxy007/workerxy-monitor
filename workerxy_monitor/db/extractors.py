@@ -24,6 +24,11 @@ logger = logging.getLogger("workerxy_monitor.extractors")
 _SEARCH_DIRS = [
     Path.home() / ".workerxy",
     Path.home() / ".net-deepagent",
+    Path.home() / ".net_deepagent",
+    Path.home() / ".net-deepagent" / "traces",
+    Path.home() / ".net-deepagent" / "db" / "monitorability",
+    Path.home() / ".net_deepagent" / "sessions",
+    Path.home() / ".workerxy_monitor",
     Path.cwd(),
 ]
 
@@ -93,7 +98,7 @@ class HistoricalDataIngestor:
                                 session_id=td.get("session_id") or trace_id,
                                 task_input=td.get("task_input") or "",
                                 task_output=td.get("task_output"),
-                                source=td.get("source") or "workerxy_live",
+                                source=td.get("source") or "workerxy_traces",
                                 status=status,
                                 start_time=td.get("start_time", 0.0),
                                 end_time=td.get("end_time"),
@@ -160,6 +165,24 @@ class HistoricalDataIngestor:
                                 metadata=metadata,
                             )
                             await self.trace_db.save_span(span)
+
+                    # Ingest session_token_usage table if available
+                    try:
+                        async with conn.execute("SELECT * FROM session_token_usage") as cursor:
+                            stu_rows = await cursor.fetchall()
+                            for stu in stu_rows:
+                                s_dict = dict(stu)
+                                await self.trace_db.record_session_tokens(
+                                    session_id=s_dict["session_id"],
+                                    model=s_dict["model"],
+                                    agent_name=s_dict.get("agent_name", "main_agent"),
+                                    prompt_tokens=s_dict.get("prompt_tokens", 0),
+                                    completion_tokens=s_dict.get("completion_tokens", 0),
+                                    cost_usd=s_dict.get("cost_usd", 0.0),
+                                    timestamp=s_dict.get("last_updated"),
+                                )
+                    except Exception:
+                        pass
             except Exception as e:
                 logger.warning(f"Error reading external trace DB {ext_file}: {e}")
 
@@ -273,6 +296,24 @@ class HistoricalDataIngestor:
                         except Exception:
                             pass
 
+                    existing_trace = await self.trace_db.get_trace(task_id)
+                    if existing_trace:
+                        trace.total_tokens = existing_trace.total_tokens
+                        trace.total_cost_usd = existing_trace.total_cost_usd
+                        if existing_trace.spans and not trace.spans:
+                            trace.spans = existing_trace.spans
+                    else:
+                        # Link session tokens if available for this session
+                        session_summary = await self.trace_db.get_session_token_summary(session_id)
+                        if session_summary and session_summary.get("total_tokens", 0) > 0:
+                            trace.total_tokens = session_summary["total_tokens"]
+                            trace.total_cost_usd = session_summary["estimated_cost_usd"]
+                            if trace.spans:
+                                trace.spans[0].prompt_tokens = session_summary["prompt_tokens"]
+                                trace.spans[0].completion_tokens = session_summary["completion_tokens"]
+                                trace.spans[0].total_tokens = session_summary["total_tokens"]
+                                trace.spans[0].cost_usd = session_summary["estimated_cost_usd"]
+
                     await self.trace_db.save_trace(trace)
                     for s in trace.spans:
                         await self.trace_db.save_span(s)
@@ -351,8 +392,13 @@ class HistoricalDataIngestor:
                                 end_time=start_time + duration,
                                 duration_seconds=duration,
                             )
-
-                        existing_trace.duration_seconds = e_dict.get("duration_seconds", existing_trace.duration_seconds)
+                            # Link session tokens if available
+                            session_summary = await self.trace_db.get_session_token_summary(existing_trace.session_id)
+                            if session_summary and session_summary.get("total_tokens", 0) > 0:
+                                existing_trace.total_tokens = session_summary["total_tokens"]
+                                existing_trace.total_cost_usd = session_summary["estimated_cost_usd"]
+                        else:
+                            existing_trace.duration_seconds = e_dict.get("duration_seconds", existing_trace.duration_seconds)
                         await self.trace_db.save_trace(existing_trace)
                         ingested_count += 1
             except Exception as e:
@@ -424,15 +470,47 @@ class HistoricalDataIngestor:
         return ingested_count
 
     async def ingest_session_files(self) -> int:
-        """Parse saved session JSON files and create trace objects."""
-        session_files = self._find_glob("sessions/**/*.json") + self._find_glob(".sessions/**/*.json")
+        """Parse saved session JSON and metadata.json files and create trace objects with token/cost breakdowns."""
+        session_files = self._find_glob("sessions/**/*.json") + self._find_glob(".sessions/**/*.json") + self._find_glob(".net_deepagent/sessions/**/*.json")
         if not session_files:
             return 0
 
         ingested_count = 0
         for sess_file in session_files:
+            if sess_file.name == "metadata.json":
+                try:
+                    with open(sess_file, "r", encoding="utf-8") as f:
+                        meta = json.load(f)
+                    if isinstance(meta, dict) and "session_id" in meta:
+                        session_id = meta["session_id"]
+                        token_usage = meta.get("token_usage", {})
+                        if isinstance(token_usage, dict):
+                            tot_tokens = token_usage.get("total_tokens", 0)
+                            cost_usd = token_usage.get("estimated_cost_usd", 0.0)
+                            by_agent = token_usage.get("by_agent", {})
+                            if isinstance(by_agent, dict):
+                                for agent_name, agent_data in by_agent.items():
+                                    if isinstance(agent_data, dict):
+                                        await self.trace_db.record_session_tokens(
+                                            session_id=session_id,
+                                            model=agent_data.get("model", "unknown-model"),
+                                            agent_name=agent_name,
+                                            prompt_tokens=agent_data.get("prompt_tokens", 0),
+                                            completion_tokens=agent_data.get("completion_tokens", 0),
+                                            cost_usd=agent_data.get("cost_usd", 0.0),
+                                        )
+                            trace_id = f"sess_{session_id}"
+                            existing = await self.trace_db.get_trace(trace_id)
+                            if existing:
+                                existing.total_tokens = tot_tokens
+                                existing.total_cost_usd = cost_usd
+                                await self.trace_db.save_trace(existing)
+                except Exception as e:
+                    logger.debug(f"Failed to parse metadata file {sess_file}: {e}")
+                continue
+
             try:
-                with open(sess_file, "r") as f:
+                with open(sess_file, "r", encoding="utf-8") as f:
                     messages = json.load(f)
                     if not isinstance(messages, list):
                         continue
@@ -450,8 +528,25 @@ class HistoricalDataIngestor:
                             last_output = str(content)
 
                 stat = sess_file.stat()
+                trace_id = f"sess_{session_id}"
+                
+                # Check for metadata.json in same dir
+                meta_path = sess_file.parent / "metadata.json"
+                tot_tokens = 0
+                tot_cost = 0.0
+                if meta_path.exists():
+                    try:
+                        with open(meta_path, "r", encoding="utf-8") as mf:
+                            mdata = json.load(mf)
+                            t_use = mdata.get("token_usage", {})
+                            if isinstance(t_use, dict):
+                                tot_tokens = t_use.get("total_tokens", 0)
+                                tot_cost = t_use.get("estimated_cost_usd", 0.0)
+                    except Exception:
+                        pass
+
                 trace = Trace(
-                    trace_id=f"sess_{session_id}",
+                    trace_id=trace_id,
                     session_id=session_id,
                     task_input=first_input or f"Session {session_id}",
                     task_output=last_output,
@@ -460,6 +555,8 @@ class HistoricalDataIngestor:
                     start_time=stat.st_ctime,
                     end_time=stat.st_mtime,
                     duration_seconds=max(0.0, stat.st_mtime - stat.st_ctime),
+                    total_tokens=tot_tokens,
+                    total_cost_usd=tot_cost,
                 )
                 await self.trace_db.save_trace(trace)
                 ingested_count += 1

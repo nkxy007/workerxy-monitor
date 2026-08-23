@@ -101,17 +101,29 @@ class Trace(BaseModel):
     end_time: Optional[float] = None
     duration_seconds: Optional[float] = None
     total_spans: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
     total_tokens: int = 0
     total_cost_usd: float = 0.0
     error_count: int = 0
     spans: List[Span] = Field(default_factory=list)
     evaluations: List[EvaluationScore] = Field(default_factory=list)
+    token_breakdown: Optional[Dict[str, Any]] = None
 
     def calculate_totals(self) -> None:
-        """Recalculate token, cost, duration, and error metrics from child spans."""
-        self.total_spans = len(self.spans)
-        self.total_tokens = sum(s.total_tokens for s in self.spans)
-        self.total_cost_usd = sum(s.cost_usd for s in self.spans)
-        self.error_count = sum(1 for s in self.spans if s.status == SpanStatus.ERROR)
+        """Recalculate token, cost, duration, and error metrics from child spans if present."""
+        if self.spans:
+            self.total_spans = len(self.spans)
+            span_p_tokens = sum(s.prompt_tokens for s in self.spans)
+            span_c_tokens = sum(s.completion_tokens for s in self.spans)
+            span_tokens = sum(s.total_tokens for s in self.spans)
+            span_cost = sum(s.cost_usd for s in self.spans)
+            if span_tokens > 0 or self.total_tokens == 0:
+                self.prompt_tokens = span_p_tokens
+                self.completion_tokens = span_c_tokens
+                self.total_tokens = span_tokens
+            if span_cost > 0.0 or self.total_cost_usd == 0.0:
+                self.total_cost_usd = span_cost
+            self.error_count = sum(1 for s in self.spans if s.status == SpanStatus.ERROR)
         if self.end_time and self.start_time:
             self.duration_seconds = max(0.0, self.end_time - self.start_time)
