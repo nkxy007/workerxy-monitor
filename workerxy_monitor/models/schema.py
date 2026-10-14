@@ -17,6 +17,7 @@ class SpanKind(str, enum.Enum):
     CHAIN = "chain"
     PARALLEL = "parallel"
     LOOP = "loop"
+    ROUTING = "routing"
 
 
 class SpanStatus(str, enum.Enum):

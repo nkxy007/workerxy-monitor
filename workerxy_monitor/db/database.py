@@ -291,7 +291,7 @@ class TraceDB:
                         trace_id=s_dict["trace_id"],
                         parent_span_id=s_dict["parent_span_id"],
                         name=s_dict["name"],
-                        kind=SpanKind(s_dict["kind"]),
+                        kind=SpanKind(s_dict["kind"]) if s_dict["kind"] in SpanKind._value2member_map_ else SpanKind.AGENT,
                         agent_name=s_dict["agent_name"],
                         model=s_dict["model"],
                         status=SpanStatus(s_dict["status"]),
