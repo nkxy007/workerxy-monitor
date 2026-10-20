@@ -54,6 +54,10 @@ class Mission(BaseModel):
     total_tokens: int = 0
     total_cost_usd: float = 0.0
     error_count: int = 0
+    risk_level: str = "none"
+    risk_signal_count: int = 0
+    finding_count: int = 0
+    change_count: int = 0
     data_origin: DataOrigin = DataOrigin.DERIVED
     completeness: float = Field(default=1.0, ge=0.0, le=1.0)
     quality_flags: List[str] = Field(default_factory=list)

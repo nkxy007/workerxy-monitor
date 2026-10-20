@@ -1,7 +1,7 @@
 (function (global) {
   'use strict';
 
-  const state = { items: [], selectedId: null, detail: null, timeline: null, selectedEventId: null, offset: 0, hasMore: false, loading: false, loaded: false, tab: 'outcome', filters: { q: '', lifecycle: '', owner: '' }, eventFilters: { type: '', lane: '', status: '' } };
+  const state = { items: [], selectedId: null, detail: null, timeline: null, forensics: null, selectedEventId: null, offset: 0, hasMore: false, loading: false, loaded: false, tab: 'outcome', filters: { q: '', lifecycle: '', owner: '', risk: '', signal: '', approval: '', verification: '', tool: '' }, eventFilters: { type: '', lane: '', status: '' } };
   const LIMIT = 50;
 
   function escapeHTML(value) {
@@ -143,6 +143,7 @@
     return `${Math.floor(value / 3600)}h ${Math.round((value % 3600) / 60)}m`;
   };
   const label = value => String(value || 'unknown').replace(/_/g, ' ');
+  const riskLabel = value => String(value || 'none') === 'none' ? 'no risk' : `${label(value)} risk`;
 
   function updateRoute() {
     if (typeof history === 'undefined') return;
@@ -188,7 +189,7 @@
         <div class="mission-item-top"><span class="mission-item-title">${escapeHTML(mission.title || mission.objective || 'Untitled mission')}</span><span class="mission-badge ${escapeHTML(mission.lifecycle)}">${escapeHTML(label(mission.lifecycle))}</span></div>
         <div class="mission-item-objective">${escapeHTML(mission.objective || 'No objective captured')}</div>
         <div class="mission-item-meta"><span><i class="fa-regular fa-user"></i> ${escapeHTML(mission.owner || 'unattributed')}</span><span>${escapeHTML(relativeTime(mission.last_activity_at || mission.updated_at))}</span></div>
-        <div class="mission-item-stats"><span><i class="fa-solid fa-route"></i> ${formatNumber(mission.run_count)} runs</span><span><i class="fa-solid fa-coins"></i> ${formatNumber(mission.total_tokens)} tokens</span><span><i class="fa-solid fa-triangle-exclamation"></i> ${formatNumber(mission.error_count)} errors</span></div>
+        <div class="mission-item-stats"><span><i class="fa-solid fa-route"></i> ${formatNumber(mission.run_count)} runs</span><span><i class="fa-solid fa-shield-halved"></i> ${escapeHTML(riskLabel(mission.risk_level))}</span><span><i class="fa-solid fa-triangle-exclamation"></i> ${formatNumber(mission.risk_signal_count)} signals</span></div>
       </button>`).join('');
     container.querySelectorAll('[data-mission-id]').forEach(button => button.addEventListener('click', () => selectMission(button.dataset.missionId)));
   }
@@ -196,25 +197,28 @@
   function populateFacets(facets) {
     const lifecycle = $('mission-lifecycle');
     const owner = $('mission-owner');
+    const risk = $('mission-risk');
+    const signal = $('mission-signal');
     lifecycle.innerHTML = '<option value="">All states</option>' + Object.entries(facets.lifecycles || {}).map(([key, count]) => `<option value="${escapeHTML(key)}">${escapeHTML(label(key))} (${formatNumber(count)})</option>`).join('');
     owner.innerHTML = '<option value="">All owners</option>' + Object.entries(facets.owners || {}).filter(([key]) => key !== 'unattributed').map(([key, count]) => `<option value="${escapeHTML(key)}">${escapeHTML(key)} (${formatNumber(count)})</option>`).join('');
     lifecycle.value = state.filters.lifecycle;
     owner.value = state.filters.owner;
+    const risks = ['critical', 'high', 'medium', 'low'];
+    const knownSignals = ['unsafe_tool_denied', 'approval_denied', 'mutation_without_approval', 'unverified_change', 'failed_rollback', 'repeated_retries', 'tool_failure'];
+    risk.innerHTML = '<option value="">All risk levels</option>' + risks.map(key => `<option value="${key}">${escapeHTML(label(key))}${facets.risks?.[key] != null ? ` (${formatNumber(facets.risks[key])})` : ''}</option>`).join('');
+    signal.innerHTML = '<option value="">All forensic signals</option>' + knownSignals.map(key => `<option value="${key}">${escapeHTML(label(key))}${facets.signals?.[key] != null ? ` (${formatNumber(facets.signals[key])})` : ''}</option>`).join('');
+    risk.value = state.filters.risk;
+    signal.value = state.filters.signal;
   }
 
   async function loadMissions(reset) {
     if (state.loading) return;
     if (state.loaded && !reset && state.items.length) return;
     state.loading = true;
-    if (reset === true) { state.offset = 0; state.items = []; state.detail = null; }
+    if (reset === true) { state.offset = 0; state.items = []; state.detail = null; state.timeline = null; state.forensics = null; }
     try {
       const params = new URLSearchParams({ limit: LIMIT, offset: state.offset });
-      const query = state.filters.q;
-      const lifecycle = state.filters.lifecycle;
-      const owner = state.filters.owner;
-      if (query) params.set('q', query);
-      if (lifecycle) params.set('lifecycle', lifecycle);
-      if (owner) params.set('owner', owner);
+      Object.entries(state.filters).forEach(([key, value]) => { if (value) params.set(key === 'q' ? 'q' : key, value); });
       const [page, health] = await Promise.all([
         fetchJSON(`/api/missions?${params}`),
         fetchJSON('/api/telemetry/health').catch(() => null)
@@ -237,7 +241,7 @@
   function renderHero(mission) {
     const resources = (mission.affected_resources || []).slice(0, 4).join(', ') || 'None identified';
     return `<header class="mission-hero">
-      <div class="mission-hero-top"><div><span class="mission-badge ${escapeHTML(mission.lifecycle)}">${escapeHTML(label(mission.lifecycle))}</span><h2>${escapeHTML(mission.title || 'Untitled mission')}</h2><p class="mission-hero-objective">${escapeHTML(mission.objective || 'No objective captured')}</p></div><span class="mission-id" title="Mission identity">${escapeHTML(mission.mission_id)}</span></div>
+      <div class="mission-hero-top"><div><span class="mission-badge ${escapeHTML(mission.lifecycle)}">${escapeHTML(label(mission.lifecycle))}</span> <span class="mission-risk ${escapeHTML(mission.risk_level || 'none')}">${escapeHTML(riskLabel(mission.risk_level))} · ${formatNumber(mission.risk_signal_count)} signals</span><h2>${escapeHTML(mission.title || 'Untitled mission')}</h2><p class="mission-hero-objective">${escapeHTML(mission.objective || 'No objective captured')}</p></div><span class="mission-id" title="Mission identity">${escapeHTML(mission.mission_id)}</span></div>
       <div class="mission-hero-meta"><span><i class="fa-regular fa-user"></i>${escapeHTML(mission.owner || 'Unattributed')}</span><span><i class="fa-solid fa-robot"></i>${escapeHTML((mission.active_agents || []).join(', ') || 'No active agent')}</span><span><i class="fa-solid fa-crosshairs"></i>${escapeHTML(resources)}</span><span><i class="fa-regular fa-clock"></i>Updated ${escapeHTML(relativeTime(mission.last_activity_at || mission.updated_at))}</span></div>
       <div class="mission-kpis">
         <div class="mission-kpi"><span>Current step</span><strong title="${escapeHTML(mission.current_step || '')}">${escapeHTML(mission.current_step || 'No step captured')}</strong></div>
@@ -316,6 +320,23 @@
     return `<div class="mission-panel">${messages || '<section class="mission-section"><p class="mission-muted">No messages are available.</p></section>'}</div>`;
   }
 
+  function renderEvidence() {
+    const data = state.forensics;
+    if (!data) return '<div class="mission-panel"><div class="mission-state">Loading forensic evidence…</div></div>';
+    return `<div class="mission-panel forensic-panel">
+      <section class="mission-section forensic-summary"><div><span>Risk</span><strong class="risk-text ${escapeHTML(data.risk_level)}">${escapeHTML(riskLabel(data.risk_level))}</strong></div><div><span>Signals</span><strong>${formatNumber(data.summary.risk_signals)}</strong></div><div><span>Findings</span><strong>${formatNumber(data.summary.findings)}</strong></div><div><span>Artifacts</span><strong>${formatNumber(data.summary.artifacts)}</strong></div></section>
+      <section class="mission-section"><div class="mission-section-label">Explainable risk signals</div><h3>What deserves investigation</h3><div class="risk-signal-grid">${(data.risk_signals || []).map(item => `<article class="risk-signal ${escapeHTML(item.severity)}"><div><span>${escapeHTML(label(item.signal_type))}</span><strong>${escapeHTML(label(item.severity))}</strong></div><h4>${escapeHTML(item.title)}</h4><p>${escapeHTML(item.summary)}</p></article>`).join('') || '<p class="mission-muted">No forensic risk signals were derived.</p>'}</div></section>
+      <section class="mission-section"><div class="mission-section-label">Claims linked to source evidence</div><h3>Findings</h3><div class="forensic-list">${(data.findings || []).map(item => `<article><div><strong>${escapeHTML(item.title)}</strong><span class="finding-status ${escapeHTML(item.status)}">${escapeHTML(label(item.status))}</span></div><p>${escapeHTML(item.claim)}</p><small>${Math.round(Number(item.confidence || 0) * 100)}% confidence · ${escapeHTML(item.resource || 'no resource')} · ${escapeHTML(item.source_ref || 'no source')}</small></article>`).join('') || '<p class="mission-muted">No findings were captured.</p>'}</div></section>
+      <section class="mission-section"><div class="mission-section-label">Commands, tool outputs, files, and agent outputs</div><h3>Artifacts</h3><div class="artifact-grid">${(data.artifacts || []).map(item => `<article><i class="fa-solid ${item.kind === 'command' ? 'fa-terminal' : item.kind === 'error' ? 'fa-triangle-exclamation' : 'fa-file-lines'}"></i><div><strong>${escapeHTML(item.name)}</strong><span>${escapeHTML(label(item.kind))} · ${escapeHTML(item.resource || 'unscoped')}</span><p>${escapeHTML(item.summary)}</p></div></article>`).join('') || '<p class="mission-muted">No artifacts were captured.</p>'}</div></section>
+    </div>`;
+  }
+
+  function renderChanges() {
+    const data = state.forensics;
+    if (!data) return '<div class="mission-panel"><div class="mission-state">Loading changes…</div></div>';
+    return `<div class="mission-panel forensic-panel"><section class="mission-section"><div class="mission-section-label">Mutating tool activity only</div><h3>Changes and state evidence</h3>${(data.changes || []).map(change => `<article class="change-card ${escapeHTML(change.risk_level)}"><header><div><span class="mission-section-label">${escapeHTML(change.tool_name)}</span><h4>${escapeHTML(change.intent)}</h4></div><span class="mission-risk ${escapeHTML(change.risk_level)}">${escapeHTML(label(change.risk_level))} risk</span></header><div class="change-chain"><div><span>Authorization</span><strong>${escapeHTML(label(change.approval_status))}</strong></div><i class="fa-solid fa-chevron-right"></i><div><span>Policy</span><strong>${escapeHTML(label(change.policy_status))}</strong></div><i class="fa-solid fa-chevron-right"></i><div><span>Execution</span><strong>${escapeHTML(label(change.status))}</strong></div><i class="fa-solid fa-chevron-right"></i><div><span>Verification</span><strong>${escapeHTML(label(change.verification_status))}</strong></div><i class="fa-solid fa-chevron-right"></i><div><span>Rollback</span><strong>${escapeHTML(label(change.rollback_status))}</strong></div></div><div class="change-target"><strong>${escapeHTML(change.target || 'Target not identified')}</strong><span>${escapeHTML(change.delta_summary || 'No explicit delta summary captured')}</span></div>${change.state_replay_available ? `<div class="state-diff"><section><span>Before</span>${MessageRenderer.render(change.before_state, 'state')}</section><i class="fa-solid fa-arrow-right"></i><section><span>After</span>${MessageRenderer.render(change.after_state, 'state')}</section></div>` : '<div class="state-unavailable"><i class="fa-solid fa-camera"></i><span>State playback unavailable: both before and after snapshots were not captured.</span></div>'}<footer>${escapeHTML(change.source_ref || '')}</footer></article>`).join('') || '<div class="mission-state"><i class="fa-solid fa-shield"></i><span>No mutating actions were identified for this mission.</span></div>'}</section></div>`;
+  }
+
   function renderExecution(mission) {
     return `<div class="mission-panel"><section class="mission-section"><h3>Runs and source traces</h3>${(mission.traces || []).map(trace => `<div class="mission-trace-row"><span class="mission-trace-title" title="${escapeHTML(trace.task_input || trace.trace_id)}">${escapeHTML(trace.task_input || trace.trace_id)}</span><span>${escapeHTML(label(trace.status))}</span><span>${formatNumber(trace.total_spans)} spans</span><span>${formatNumber(trace.total_tokens)} tokens</span><span>${formatCost(trace.total_cost_usd)}</span><button class="mission-trace-open" data-trace-id="${escapeHTML(trace.trace_id)}">Inspect trace <i class="fa-solid fa-arrow-right"></i></button></div>`).join('') || '<p class="mission-muted">No source traces are linked.</p>'}</section></div>`;
   }
@@ -327,8 +348,8 @@
   function renderDetail() {
     const mission = state.detail;
     if (!mission) return;
-    const tabs = [['outcome', 'Outcome'], ['activity', 'Investigation'], ['messages', 'Messages'], ['execution', 'Runs & traces'], ['quality', 'Quality']];
-    const content = { outcome: renderOutcome, activity: renderActivity, messages: renderMessages, execution: renderExecution, quality: renderQuality }[state.tab](mission);
+    const tabs = [['outcome', 'Outcome'], ['activity', 'Investigation'], ['evidence', 'Evidence'], ['changes', 'Changes'], ['messages', 'Messages'], ['execution', 'Runs & traces'], ['quality', 'Quality']];
+    const content = { outcome: renderOutcome, activity: renderActivity, evidence: renderEvidence, changes: renderChanges, messages: renderMessages, execution: renderExecution, quality: renderQuality }[state.tab](mission);
     $('mission-detail').innerHTML = `${renderHero(mission)}<nav class="mission-tabs" aria-label="Mission detail sections">${tabs.map(([key, text]) => `<button type="button" class="mission-tab${state.tab === key ? ' active' : ''}" data-mission-tab="${key}">${text}</button>`).join('')}</nav><div id="mission-panel-content">${content}</div>`;
     $('mission-detail').querySelectorAll('[data-mission-tab]').forEach(button => button.addEventListener('click', () => {
       state.tab = button.dataset.missionTab;
@@ -347,10 +368,15 @@
     renderMissionList();
     $('mission-detail').innerHTML = '<div class="mission-state"><i class="fa-solid fa-circle-notch fa-spin"></i><span>Loading mission detail…</span></div>';
     try {
-      [state.detail, state.timeline] = await Promise.all([
+      [state.detail, state.timeline, state.forensics] = await Promise.all([
         fetchJSON(`/api/missions/${encodeURIComponent(id)}`),
-        fetchJSON(`/api/missions/${encodeURIComponent(id)}/timeline`)
+        fetchJSON(`/api/missions/${encodeURIComponent(id)}/timeline`),
+        fetchJSON(`/api/missions/${encodeURIComponent(id)}/forensics`)
       ]);
+      state.detail.risk_level = state.forensics.risk_level;
+      state.detail.risk_signal_count = state.forensics.summary.risk_signals;
+      state.detail.finding_count = state.forensics.summary.findings;
+      state.detail.change_count = state.forensics.summary.changes;
       state.selectedEventId = state.timeline.events?.[0]?.event_id || null;
       renderDetail();
       if (scroll !== false && innerWidth < 761) $('mission-detail').scrollIntoView({ behavior: 'smooth' });
@@ -384,14 +410,24 @@
   function bindUI() {
     const route = new URLSearchParams(global.location?.hash?.replace(/^#/, '') || '');
     state.selectedId = route.get('mission');
-    if (['outcome', 'activity', 'messages', 'execution', 'quality'].includes(route.get('tab'))) state.tab = route.get('tab');
+    if (['outcome', 'activity', 'evidence', 'changes', 'messages', 'execution', 'quality'].includes(route.get('tab'))) state.tab = route.get('tab');
     state.filters.q = route.get('q') || '';
     state.filters.lifecycle = route.get('lifecycle') || '';
     state.filters.owner = route.get('owner') || '';
+    state.filters.risk = route.get('risk') || '';
+    state.filters.signal = route.get('signal') || '';
+    state.filters.approval = route.get('approval') || '';
+    state.filters.verification = route.get('verification') || '';
+    state.filters.tool = route.get('tool') || '';
     $('mission-search').value = state.filters.q;
+    $('mission-approval').value = state.filters.approval;
+    $('mission-verification').value = state.filters.verification;
     $('mission-search')?.addEventListener('input', debounce(event => { state.filters.q = event.target.value.trim(); state.selectedId = null; updateRoute(); loadMissions(true); }, 250));
     $('mission-lifecycle')?.addEventListener('change', event => { state.filters.lifecycle = event.target.value; state.selectedId = null; updateRoute(); loadMissions(true); });
     $('mission-owner')?.addEventListener('change', event => { state.filters.owner = event.target.value; state.selectedId = null; updateRoute(); loadMissions(true); });
+    [['mission-risk', 'risk'], ['mission-signal', 'signal'], ['mission-approval', 'approval'], ['mission-verification', 'verification']].forEach(([id, key]) => $(id)?.addEventListener('change', event => { state.filters[key] = event.target.value; state.selectedId = null; updateRoute(); loadMissions(true); }));
+    $('mission-tool').value = state.filters.tool;
+    $('mission-tool')?.addEventListener('input', debounce(event => { state.filters.tool = event.target.value.trim(); state.selectedId = null; updateRoute(); loadMissions(true); }, 300));
     $('mission-refresh')?.addEventListener('click', async () => {
       const button = $('mission-refresh');
       button.disabled = true;

@@ -11,16 +11,18 @@ Last updated: 2026-10-20
 | Phase 2 — Mission projection and operational summary | Complete | Durable mission/run projection tables, session-based grouping, attention lifecycle, current step, active agents, resource/severity/verification derivation, totals, facets, pagination, filtering, and detail contracts. |
 | Phase 3 — Mission-first UI shell | Complete | Mission Control is now the default view, with attention-first inbox, health and quality signals, filtering, pagination, responsive mission detail, outcome/activity/message/execution/quality sections, shareable selection/filter state, and trace drill-down. The existing Trace & Replay view remains intact. |
 | Phase 4 — Investigation timeline and execution drill-down | Complete | Durable normalized events, action/evidence projections, semantic tool cards, filters, narrative timeline, parallel lanes, derived critical path, partial-data warnings, execution playback, and bidirectional mission/span drill-down. |
-| Phase 5 — Evidence, change, and state visibility | Next | Promote findings and artifacts into durable first-class records, add before/after state and configuration deltas, and show approval, rollback, and verification chains for mutations. |
-| Phases 6–7 | Not started | Quality/analytics integration, live operation, and hardening. |
+| Phase 5 — Evidence, change, and state visibility | Complete | Durable findings, artifacts, changes, explainable risk signals, authorization/policy/verification chains, snapshot-backed state diffs, explicit unavailable-state handling, Evidence/Changes views, and forensic mission search. |
+| Phase 6 — Quality, analytics, and automated detection | Next | Turn forensic criteria into saved searches, cohort analytics, risk rules/alerts, regressions, and drill-down from aggregate detections to mission evidence. |
+| Phase 7 | Not started | Live operation and hardening. |
 
-### Phase 1–4 API contract
+### Phase 1–5 API contract
 
 - `GET /api/telemetry/health` — provenance, completeness, stale/incomplete counts, orphan spans, and ingest-source status.
 - `GET /api/missions` — attention-sorted, filterable, paginated mission summaries and facets.
 - `GET /api/missions/{mission_id}` — mission detail with ordered run projections and trace references.
 - `GET /api/missions/{mission_id}/timeline` — normalized, filterable investigation events with linked actions and evidence.
-- `POST /api/missions/refresh` — explicit rebuild of derived mission/run/investigation projections without changing source telemetry.
+- `GET /api/missions/{mission_id}/forensics` — findings, artifacts, mutations, authorization/policy/verification chains, state availability, and explainable risk signals.
+- `POST /api/missions/refresh` — explicit rebuild of derived mission/run/investigation/forensic projections without changing source telemetry.
 - Existing trace, evaluation, analytics, benchmark, CLI, and static UI contracts are unchanged.
 
 Mission projections are derived and rebuildable. Source traces and spans remain authoritative. Trace status is never rewritten merely because a run is stale; staleness is exposed as a quality flag and mission lifecycle instead.
@@ -58,6 +60,17 @@ Phase 3 verification uses focused backend/UI contract tests, a direct JavaScript
 - Partial/inferred stories are labeled, and execution playback is explicitly distinguished from state replay. True state replay remains Phase 5 work and will only be enabled where snapshots exist.
 
 Phase 4 verification covers deterministic rebuilds, normalized tool actions, evidence provenance, parallel detection, critical-path derivation, API filters and missing missions, concurrent first-load migration, UI contracts, and existing mission/ingestion behavior. The full suite passes with `57 passed`. Browser acceptance is performed against a disposable database copy so the operator's telemetry store is not modified.
+
+### Phase 5 delivered
+
+- Additive `forensic_findings`, `forensic_artifacts`, `forensic_changes`, and `mission_risk_signals` tables retain immutable trace/span/event source references and are rebuildable from source telemetry.
+- Findings distinguish supported tool evidence, unverified agent claims, and failures. Artifacts expose commands, tool outputs, errors, and agent outputs without inventing external files.
+- Mutating actions show target, intent, authorization, policy/safety status, execution, verification, rollback, and risk. Before/after state is rendered only when both snapshots were captured; otherwise state playback is explicitly unavailable.
+- Explainable rules flag authorization denials, unsafe/policy-denied tools, mutations without recorded approval, unverified changes, failed rollbacks, repeated retries, and tool failures.
+- Mission search supports risk severity, forensic signal, authorization status, policy status through the API, verification status, and tool name. Risk then lifecycle drives attention ordering after projections are refreshed.
+- Mission detail adds Evidence and Changes views, while the inbox shows risk and signal counts.
+
+Phase 5 verification covers additive migration v3, deterministic forensic projections, snapshot availability, source-linked evidence/artifacts, explainable risk rules, indexed search paths, mission filters, HTTP contracts, and UI exposure. The full suite passes with `60 passed`.
 
 ## Product goal
 

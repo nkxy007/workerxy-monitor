@@ -49,3 +49,19 @@ def test_investigation_view_links_events_actions_evidence_and_spans():
     assert "global.openTraceSpan" in script
     assert "View in investigation" in html
     assert "Replay Step:" not in html
+
+
+def test_forensic_search_evidence_and_change_views_are_exposed():
+    script = (STATIC / "mission-view.js").read_text()
+    html = (STATIC / "index.html").read_text()
+
+    assert 'id="mission-risk"' in html
+    assert 'id="mission-signal"' in html
+    assert 'id="mission-approval"' in html
+    assert 'id="mission-verification"' in html
+    assert 'id="mission-tool"' in html
+    assert "/forensics" in script
+    assert "unsafe_tool_denied" in script
+    assert "mutation_without_approval" in script
+    assert "State playback unavailable" in script
+    assert "renderEvidence" in script and "renderChanges" in script

@@ -115,6 +115,11 @@
         <span class="sr-only">Owner</span>
         <select id="mission-owner"><option value="">All owners</option></select>
       </label>
+      <label><span class="sr-only">Risk</span><select id="mission-risk"><option value="">All risk levels</option></select></label>
+      <label><span class="sr-only">Risk signal</span><select id="mission-signal"><option value="">All forensic signals</option></select></label>
+      <label><span class="sr-only">Authorization</span><select id="mission-approval"><option value="">Any authorization</option><option value="denied">Authorization denied</option><option value="unknown">Approval not recorded</option><option value="granted">Approval granted</option></select></label>
+      <label><span class="sr-only">Verification</span><select id="mission-verification"><option value="">Any verification</option><option value="unknown">Not verified</option><option value="verified">Verified</option><option value="failed">Verification failed</option></select></label>
+      <label class="mission-tool-search"><span class="sr-only">Tool name</span><input id="mission-tool" type="search" placeholder="Tool name…" autocomplete="off"></label>
       <button id="mission-refresh" type="button" class="mission-button"><i class="fa-solid fa-rotate"></i> Refresh</button>
     </section>
 

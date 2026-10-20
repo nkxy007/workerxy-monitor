@@ -79,6 +79,12 @@ async def list_missions(
     lifecycle: Optional[str] = Query(default=None),
     owner: Optional[str] = Query(default=None),
     source: Optional[str] = Query(default=None),
+    risk: Optional[str] = Query(default=None),
+    signal: Optional[str] = Query(default=None),
+    approval: Optional[str] = Query(default=None),
+    policy: Optional[str] = Query(default=None),
+    verification: Optional[str] = Query(default=None),
+    tool: Optional[str] = Query(default=None, max_length=120),
     q: Optional[str] = Query(default=None, max_length=240),
 ):
     """List attention-sorted mission projections without changing trace APIs."""
@@ -91,6 +97,12 @@ async def list_missions(
         owner=owner,
         source=source,
         query=q,
+        risk_level=risk,
+        signal_type=signal,
+        approval_status=approval,
+        policy_status=policy,
+        verification_status=verification,
+        tool_name=tool,
     )
     has_more = len(page) > limit
     items = page[:limit]
@@ -117,12 +129,13 @@ async def get_mission(mission_id: str):
 
 @router.post("/missions/refresh")
 async def refresh_missions():
-    """Rebuild derived mission, run, and investigation projections."""
+    """Rebuild derived mission, investigation, and forensic projections."""
     db = get_trace_db()
     await db.initialize()
     projection = await db.refresh_mission_projection()
     investigation = await db.refresh_investigation_projection()
-    return {"status": "completed", **projection, **investigation}
+    forensics = await db.refresh_forensic_projection()
+    return {"status": "completed", **projection, **investigation, **forensics}
 
 
 @router.get("/missions/{mission_id}/timeline")
@@ -142,6 +155,17 @@ async def get_mission_timeline(
     if timeline is None:
         raise HTTPException(status_code=404, detail=f"Mission '{mission_id}' not found.")
     return timeline.model_dump(mode="json")
+
+
+@router.get("/missions/{mission_id}/forensics")
+async def get_mission_forensics(mission_id: str):
+    """Return evidence, artifacts, changes, and explainable mission risk signals."""
+    db = get_trace_db()
+    await db.initialize()
+    result = await db.get_mission_forensics(mission_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"Mission '{mission_id}' not found.")
+    return result.model_dump(mode="json")
 
 
 @router.get("/traces", response_model=List[Trace])

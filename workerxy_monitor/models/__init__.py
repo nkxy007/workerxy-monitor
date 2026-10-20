@@ -16,6 +16,13 @@ from workerxy_monitor.models.investigation import (
     InvestigationEvent,
     InvestigationTimeline,
 )
+from workerxy_monitor.models.forensic import (
+    ForensicArtifact,
+    ForensicChange,
+    ForensicFinding,
+    MissionForensics,
+    MissionRiskSignal,
+)
 
 __all__ = [
     "SpanKind",
@@ -30,4 +37,9 @@ __all__ = [
     "InvestigationEvidence",
     "InvestigationEvent",
     "InvestigationTimeline",
+    "ForensicArtifact",
+    "ForensicChange",
+    "ForensicFinding",
+    "MissionForensics",
+    "MissionRiskSignal",
 ]

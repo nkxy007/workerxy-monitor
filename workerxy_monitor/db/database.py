@@ -27,6 +27,9 @@ from workerxy_monitor.models.investigation import (
     InvestigationEvent,
     InvestigationTimeline,
 )
+from workerxy_monitor.models.forensic import (
+    ForensicArtifact, ForensicChange, ForensicFinding, MissionForensics, MissionRiskSignal,
+)
 
 logger = logging.getLogger("workerxy_monitor.db")
 
@@ -161,6 +164,7 @@ class TraceDB:
         self._initialize_lock = asyncio.Lock()
         self._initialized = False
         self._fresh_investigation_missions: set[str] = set()
+        self._fresh_forensic_missions: set[str] = set()
 
 
     async def initialize(self) -> None:
@@ -413,6 +417,45 @@ class TraceDB:
                 INSERT OR IGNORE INTO projection_state(name, dirty)
                     VALUES ('investigations', 1);
 
+                CREATE TABLE IF NOT EXISTS forensic_findings (
+                    finding_id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, event_id TEXT NOT NULL,
+                    trace_id TEXT, span_id TEXT, title TEXT NOT NULL, claim TEXT NOT NULL,
+                    status TEXT NOT NULL, severity TEXT NOT NULL, confidence REAL NOT NULL,
+                    resource TEXT, evidence_ids_json TEXT NOT NULL DEFAULT '[]', source_ref TEXT,
+                    data_origin TEXT NOT NULL DEFAULT 'derived', completeness REAL NOT NULL DEFAULT 1,
+                    quality_flags_json TEXT NOT NULL DEFAULT '[]'
+                );
+                CREATE INDEX IF NOT EXISTS idx_forensic_findings_mission_status
+                    ON forensic_findings(mission_id, status, severity);
+                CREATE TABLE IF NOT EXISTS forensic_artifacts (
+                    artifact_id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, event_id TEXT NOT NULL,
+                    kind TEXT NOT NULL, name TEXT NOT NULL, summary TEXT NOT NULL, resource TEXT,
+                    locator TEXT, source_ref TEXT, data_origin TEXT NOT NULL DEFAULT 'derived'
+                );
+                CREATE INDEX IF NOT EXISTS idx_forensic_artifacts_mission_kind
+                    ON forensic_artifacts(mission_id, kind);
+                CREATE TABLE IF NOT EXISTS forensic_changes (
+                    change_id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, event_id TEXT NOT NULL,
+                    trace_id TEXT, span_id TEXT, tool_name TEXT NOT NULL, intent TEXT NOT NULL,
+                    target TEXT, status TEXT NOT NULL, approval_status TEXT NOT NULL,
+                    policy_status TEXT NOT NULL, verification_status TEXT NOT NULL,
+                    rollback_status TEXT NOT NULL, risk_level TEXT NOT NULL,
+                    before_state_json TEXT, after_state_json TEXT, delta_summary TEXT,
+                    state_replay_available INTEGER NOT NULL DEFAULT 0, source_ref TEXT,
+                    completeness REAL NOT NULL DEFAULT 1, quality_flags_json TEXT NOT NULL DEFAULT '[]'
+                );
+                CREATE INDEX IF NOT EXISTS idx_forensic_changes_mission_risk
+                    ON forensic_changes(mission_id, risk_level, approval_status, policy_status);
+                CREATE TABLE IF NOT EXISTS mission_risk_signals (
+                    signal_id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, event_id TEXT,
+                    change_id TEXT, signal_type TEXT NOT NULL, severity TEXT NOT NULL,
+                    title TEXT NOT NULL, summary TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open',
+                    source_ref TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_mission_risk_signals_mission_severity
+                    ON mission_risk_signals(mission_id, severity, signal_type);
+                INSERT OR IGNORE INTO projection_state(name, dirty) VALUES ('forensics', 1);
+
                 CREATE TABLE IF NOT EXISTS telemetry_anomalies (
                     anomaly_type TEXT NOT NULL,
                     entity_type  TEXT NOT NULL,
@@ -433,6 +476,10 @@ class TraceDB:
             await self._ensure_column(conn, "traces", "completeness", "REAL NOT NULL DEFAULT 1.0")
             await self._ensure_column(conn, "traces", "quality_flags_json", "TEXT NOT NULL DEFAULT '[]'")
             await self._ensure_column(conn, "traces", "source_ref", "TEXT")
+            await self._ensure_column(conn, "missions", "risk_level", "TEXT NOT NULL DEFAULT 'none'")
+            await self._ensure_column(conn, "missions", "risk_signal_count", "INTEGER NOT NULL DEFAULT 0")
+            await self._ensure_column(conn, "missions", "finding_count", "INTEGER NOT NULL DEFAULT 0")
+            await self._ensure_column(conn, "missions", "change_count", "INTEGER NOT NULL DEFAULT 0")
             await conn.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at, description) VALUES(1, ?, ?)",
                 (time.time(), "Telemetry provenance and mission projection tables"),
@@ -441,6 +488,11 @@ class TraceDB:
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at, description) VALUES(2, ?, ?)",
                 (time.time(), "Investigation event, action, and evidence projections"),
             )
+            await conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations(version, applied_at, description) VALUES(3, ?, ?)",
+                (time.time(), "Forensic findings, artifacts, changes, and mission risk signals"),
+            )
+            await conn.execute("PRAGMA optimize")
             await conn.commit()
         logger.debug(f"[TraceDB] Initialized at {self.db_path}")
 
@@ -458,6 +510,7 @@ class TraceDB:
     async def save_trace(self, trace: Trace) -> None:
         """Upsert a Trace record."""
         self._fresh_investigation_missions.clear()
+        self._fresh_forensic_missions.clear()
         trace.calculate_totals()
         async with aiosqlite.connect(self.db_path) as conn:
             await conn.execute(
@@ -510,13 +563,14 @@ class TraceDB:
                 ),
             )
             await conn.execute(
-                "UPDATE projection_state SET dirty=1 WHERE name IN ('missions', 'investigations')"
+                "UPDATE projection_state SET dirty=1 WHERE name IN ('missions', 'investigations', 'forensics')"
             )
             await conn.commit()
 
     async def save_span(self, span: Span) -> None:
         """Upsert a Span record."""
         self._fresh_investigation_missions.clear()
+        self._fresh_forensic_missions.clear()
         async with aiosqlite.connect(self.db_path) as conn:
             await conn.execute(
                 """
@@ -561,7 +615,7 @@ class TraceDB:
                 ),
             )
             await conn.execute(
-                "UPDATE projection_state SET dirty=1 WHERE name IN ('missions', 'investigations')"
+                "UPDATE projection_state SET dirty=1 WHERE name IN ('missions', 'investigations', 'forensics')"
             )
             await conn.commit()
 
@@ -1167,7 +1221,7 @@ class TraceDB:
                 (now,),
             )
             await conn.execute(
-                "UPDATE projection_state SET dirty=1 WHERE name IN ('missions', 'investigations')"
+                "UPDATE projection_state SET dirty=1 WHERE name IN ('missions', 'investigations', 'forensics')"
             )
             await conn.commit()
         return {"updated": updated, "flagged": flagged}
@@ -1469,6 +1523,10 @@ class TraceDB:
             total_spans=row.get("total_spans") or 0, total_tokens=row.get("total_tokens") or 0,
             total_cost_usd=row.get("total_cost_usd") or 0,
             error_count=row.get("error_count") or 0,
+            risk_level=row.get("risk_level") or "none",
+            risk_signal_count=row.get("risk_signal_count") or 0,
+            finding_count=row.get("finding_count") or 0,
+            change_count=row.get("change_count") or 0,
             data_origin=row.get("data_origin") or DataOrigin.DERIVED,
             completeness=row.get("completeness", 1.0),
             quality_flags=_safe_json_loads(row.get("quality_flags_json"), []),
@@ -1502,8 +1560,16 @@ class TraceDB:
         owner: Optional[str] = None,
         source: Optional[str] = None,
         query: Optional[str] = None,
+        risk_level: Optional[str] = None,
+        signal_type: Optional[str] = None,
+        approval_status: Optional[str] = None,
+        policy_status: Optional[str] = None,
+        verification_status: Optional[str] = None,
+        tool_name: Optional[str] = None,
     ) -> List[Mission]:
         await self.ensure_mission_projection()
+        if any((risk_level, signal_type, approval_status, policy_status, verification_status, tool_name)):
+            await self.ensure_forensic_projection()
         clauses: List[str] = []
         params: List[Any] = []
         if lifecycle:
@@ -1522,8 +1588,27 @@ class TraceDB:
                 "AND json_extract(r.metadata_json, '$.source') LIKE ?)"
             )
             params.append(f"%{source}%")
+        if risk_level:
+            clauses.append("m.risk_level=?")
+            params.append(risk_level)
+        if signal_type:
+            clauses.append("EXISTS (SELECT 1 FROM mission_risk_signals s WHERE s.mission_id=m.mission_id AND s.signal_type=?)")
+            params.append(signal_type)
+        if approval_status:
+            clauses.append("EXISTS (SELECT 1 FROM investigation_actions a JOIN investigation_events e ON e.event_id=a.event_id WHERE e.mission_id=m.mission_id AND a.approval_status=?)")
+            params.append(approval_status)
+        if policy_status:
+            clauses.append("EXISTS (SELECT 1 FROM forensic_changes c WHERE c.mission_id=m.mission_id AND c.policy_status=?)")
+            params.append(policy_status)
+        if verification_status:
+            clauses.append("EXISTS (SELECT 1 FROM forensic_changes c WHERE c.mission_id=m.mission_id AND c.verification_status=?)")
+            params.append(verification_status)
+        if tool_name:
+            clauses.append("EXISTS (SELECT 1 FROM investigation_actions a JOIN investigation_events e ON e.event_id=a.event_id WHERE e.mission_id=m.mission_id AND a.tool_name LIKE ?)")
+            params.append(f"%{tool_name}%")
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         attention_order = (
+            "CASE m.risk_level WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, "
             "CASE m.lifecycle WHEN 'needs_input' THEN 0 WHEN 'awaiting_approval' THEN 1 "
             "WHEN 'failed' THEN 2 WHEN 'active' THEN 3 WHEN 'stale' THEN 4 "
             "WHEN 'interrupted' THEN 5 ELSE 6 END"
@@ -1789,6 +1874,7 @@ class TraceDB:
                     "UPDATE projection_state SET dirty=0, updated_at=? WHERE name='investigations'",
                     (time.time(),),
                 )
+            await conn.execute("UPDATE projection_state SET dirty=1 WHERE name='forensics'")
             await conn.commit()
         if mission_id:
             self._fresh_investigation_missions.add(mission_id)
@@ -1891,6 +1977,236 @@ class TraceDB:
             counts=counts, lanes=sorted({event.lane for event in events}), events=events,
         )
 
+    async def refresh_forensic_projection(self, mission_id: Optional[str] = None) -> Dict[str, int]:
+        """Derive inspectable findings, artifacts, changes, and explainable risk signals."""
+        await self.ensure_mission_projection()
+        async with aiosqlite.connect(self.db_path) as conn:
+            conn.row_factory = aiosqlite.Row
+            if mission_id:
+                async with conn.execute("SELECT mission_id FROM missions WHERE mission_id=?", (mission_id,)) as cursor:
+                    mission_ids = [row[0] for row in await cursor.fetchall()]
+            else:
+                async with conn.execute("SELECT mission_id FROM missions") as cursor:
+                    mission_ids = [row[0] for row in await cursor.fetchall()]
+        if mission_id:
+            for current_id in mission_ids:
+                await self.ensure_investigation_projection(current_id)
+        else:
+            await self.refresh_investigation_projection()
+
+        totals = {"findings": 0, "artifacts": 0, "changes": 0, "risk_signals": 0}
+        rank = {"none": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+        async with aiosqlite.connect(self.db_path) as conn:
+            conn.row_factory = aiosqlite.Row
+            for current_id in mission_ids:
+                for table in ("forensic_findings", "forensic_artifacts", "forensic_changes", "mission_risk_signals"):
+                    await conn.execute(f"DELETE FROM {table} WHERE mission_id=?", (current_id,))
+                async with conn.execute(
+                    """SELECT e.*, a.action_id, a.tool_name, a.intent, a.target,
+                              a.mutation_kind, a.approval_status, a.result_summary,
+                              a.rollback_status, a.verification_status, a.status AS action_status
+                       FROM investigation_events e LEFT JOIN investigation_actions a ON a.event_id=e.event_id
+                       WHERE e.mission_id=? ORDER BY e.occurred_at, e.sequence""", (current_id,)
+                ) as cursor:
+                    events = [dict(row) for row in await cursor.fetchall()]
+                async with conn.execute(
+                    """SELECT v.* FROM investigation_evidence v JOIN investigation_events e
+                       ON e.event_id=v.event_id WHERE e.mission_id=? ORDER BY v.evidence_id""", (current_id,)
+                ) as cursor:
+                    evidence = [dict(row) for row in await cursor.fetchall()]
+                events_by_id = {item["event_id"]: item for item in events}
+                signals: Dict[str, Dict[str, Any]] = {}
+                mission_risk = "none"
+
+                def add_signal(event: Optional[Dict[str, Any]], change_id: Optional[str], signal_type: str,
+                               severity: str, title: str, summary: str) -> None:
+                    nonlocal mission_risk
+                    event_id = event.get("event_id") if event else None
+                    key = f"signal:{current_id}:{signal_type}:{event_id or change_id or 'mission'}"
+                    signals[key] = {
+                        "signal_id": key, "mission_id": current_id, "event_id": event_id,
+                        "change_id": change_id, "signal_type": signal_type, "severity": severity,
+                        "title": title, "summary": summary, "status": "open",
+                        "source_ref": f"trace:{event.get('trace_id')}/span:{event.get('span_id')}" if event and event.get("span_id") else None,
+                    }
+                    if rank[severity] > rank[mission_risk]:
+                        mission_risk = severity
+
+                for item in evidence:
+                    event = events_by_id.get(item["event_id"], {})
+                    finding_status = "failed" if item["kind"] == "error" else "supported" if item["kind"] == "tool_result" else "unverified"
+                    severity = "high" if finding_status == "failed" else "info"
+                    await conn.execute(
+                        "INSERT INTO forensic_findings VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (f"finding:{item['evidence_id']}", current_id, item["event_id"], event.get("trace_id"),
+                         event.get("span_id"), item["title"], item["summary"], finding_status, severity,
+                         item["confidence"], item.get("resource"), json.dumps([item["evidence_id"]]),
+                         item.get("source_ref"), "derived", event.get("completeness") or 0,
+                         event.get("quality_flags_json") or "[]"),
+                    )
+                    artifact_kind = "error" if item["kind"] == "error" else "tool_output" if item["kind"] == "tool_result" else "agent_output"
+                    await conn.execute(
+                        "INSERT INTO forensic_artifacts VALUES (?,?,?,?,?,?,?,?,?,?)",
+                        (f"artifact:{item['evidence_id']}", current_id, item["event_id"], artifact_kind,
+                         item["title"], item["summary"], item.get("resource"), None,
+                         item.get("source_ref"), "derived"),
+                    )
+                    totals["findings"] += 1
+                    totals["artifacts"] += 1
+
+                retry_count = sum(1 for item in events if item["event_type"] == "retry")
+                if retry_count >= 2:
+                    add_signal(None, None, "repeated_retries", "medium", "Repeated retry activity",
+                               f"{retry_count} retry events were observed in this mission.")
+
+                for event in events:
+                    metadata = _safe_json_loads_dict(event.get("metadata_json"))
+                    input_payload = _safe_json_loads(event.get("input_payload"), {})
+                    command = input_payload.get("command") if isinstance(input_payload, dict) else None
+                    if command:
+                        await conn.execute(
+                            "INSERT OR IGNORE INTO forensic_artifacts VALUES (?,?,?,?,?,?,?,?,?,?)",
+                            (f"artifact:command:{event['event_id']}", current_id, event["event_id"], "command",
+                             str(event.get("title") or "Command"), _payload_summary(command), event.get("resource"),
+                             None, f"trace:{event.get('trace_id')}/span:{event.get('span_id')}", "derived"),
+                        )
+                        totals["artifacts"] += 1
+                    for locator_key in ("artifact_path", "file", "path", "url"):
+                        locator = metadata.get(locator_key)
+                        if isinstance(locator, str) and locator.strip():
+                            await conn.execute(
+                                "INSERT OR IGNORE INTO forensic_artifacts VALUES (?,?,?,?,?,?,?,?,?,?)",
+                                (f"artifact:{locator_key}:{event['event_id']}", current_id, event["event_id"],
+                                 "link" if locator_key == "url" else "file", str(event.get("title") or locator_key),
+                                 _payload_summary(metadata.get("artifact_summary") or locator), event.get("resource"),
+                                 locator[:1000], f"trace:{event.get('trace_id')}/span:{event.get('span_id')}", "derived"),
+                            )
+                            totals["artifacts"] += 1
+                    approval = str(event.get("approval_status") or metadata.get("approval_status") or "unknown").lower()
+                    policy = str(metadata.get("policy_status") or metadata.get("safety_status") or "unknown").lower()
+                    denied = approval in {"denied", "rejected"}
+                    policy_denied = policy in {"denied", "blocked", "unsafe", "rejected"}
+                    if denied:
+                        add_signal(event, None, "approval_denied", "high", "Authorization denied",
+                                   f"{event.get('tool_name') or event.get('title')} was denied authorization.")
+                    if policy_denied:
+                        add_signal(event, None, "unsafe_tool_denied", "critical", "Unsafe or policy-denied tool activity",
+                                   f"Policy/safety status was {policy} for {event.get('tool_name') or event.get('title')}.")
+                    if event.get("action_status") == "error":
+                        add_signal(event, None, "tool_failure", "medium", "Tool execution failed",
+                                   event.get("result_summary") or event.get("summary") or "Tool failure recorded.")
+                    if event.get("mutation_kind") != "write":
+                        continue
+                    before = metadata.get("before_state", metadata.get("config_before"))
+                    after = metadata.get("after_state", metadata.get("config_after"))
+                    delta = metadata.get("delta_summary") or metadata.get("config_diff")
+                    verification = str(event.get("verification_status") or "unknown").lower()
+                    rollback = str(event.get("rollback_status") or "unknown").lower()
+                    change_risk = "low"
+                    flags: List[str] = []
+                    if approval not in {"granted", "approved", "not_required"}:
+                        change_risk = "high"; flags.append("approval_not_recorded")
+                    if policy_denied or denied:
+                        change_risk = "critical"
+                    if verification not in {"verified", "passed", "success"}:
+                        flags.append("verification_not_recorded")
+                        if rank[change_risk] < rank["medium"]:
+                            change_risk = "medium"
+                    if rollback in {"failed", "error"}:
+                        change_risk = "critical"; flags.append("rollback_failed")
+                    change_id = f"change:{event['event_id']}"
+                    await conn.execute(
+                        "INSERT INTO forensic_changes VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (change_id, current_id, event["event_id"], event.get("trace_id"), event.get("span_id"),
+                         event.get("tool_name") or event.get("title") or "tool", event.get("intent") or event.get("summary") or "",
+                         event.get("target") or event.get("resource"), event.get("action_status") or event.get("status") or "unknown",
+                         approval, policy, verification, rollback, change_risk,
+                         json.dumps(before, default=str) if before is not None else None,
+                         json.dumps(after, default=str) if after is not None else None,
+                         _payload_summary(delta) if delta is not None else None, int(before is not None and after is not None),
+                         f"trace:{event.get('trace_id')}/span:{event.get('span_id')}", event.get("completeness") or 0,
+                         json.dumps(flags)),
+                    )
+                    totals["changes"] += 1
+                    if "approval_not_recorded" in flags:
+                        add_signal(event, change_id, "mutation_without_approval", "high", "Mutation without recorded approval",
+                                   "A mutating tool ran without a granted, approved, or not-required authorization record.")
+                    if "verification_not_recorded" in flags:
+                        add_signal(event, change_id, "unverified_change", "medium", "Change not verified",
+                                   "No successful verification record was captured after this change.")
+                    if "rollback_failed" in flags:
+                        add_signal(event, change_id, "failed_rollback", "critical", "Rollback failed",
+                                   "The recorded rollback status is failed.")
+
+                for signal in signals.values():
+                    await conn.execute("INSERT INTO mission_risk_signals VALUES (?,?,?,?,?,?,?,?,?,?)", tuple(signal.values()))
+                totals["risk_signals"] += len(signals)
+                async with conn.execute("SELECT COUNT(*) FROM forensic_findings WHERE mission_id=?", (current_id,)) as cursor:
+                    finding_count = int((await cursor.fetchone())[0])
+                async with conn.execute("SELECT COUNT(*) FROM forensic_changes WHERE mission_id=?", (current_id,)) as cursor:
+                    change_count = int((await cursor.fetchone())[0])
+                await conn.execute(
+                    "UPDATE missions SET risk_level=?, risk_signal_count=?, finding_count=?, change_count=? WHERE mission_id=?",
+                    (mission_risk, len(signals), finding_count, change_count, current_id),
+                )
+            if mission_id is None:
+                await conn.execute("UPDATE projection_state SET dirty=0, updated_at=? WHERE name='forensics'", (time.time(),))
+            await conn.commit()
+        if mission_id:
+            self._fresh_forensic_missions.add(mission_id)
+        else:
+            self._fresh_forensic_missions = set(mission_ids)
+        return totals
+
+    async def ensure_forensic_projection(self, mission_id: Optional[str] = None) -> None:
+        if mission_id and mission_id in self._fresh_forensic_missions:
+            return
+        async with aiosqlite.connect(self.db_path) as conn:
+            async with conn.execute("SELECT dirty FROM projection_state WHERE name='forensics'") as cursor:
+                row = await cursor.fetchone()
+            if mission_id:
+                async with conn.execute("SELECT COUNT(*) FROM forensic_findings WHERE mission_id=?", (mission_id,)) as cursor:
+                    count = int((await cursor.fetchone())[0])
+            else:
+                count = 0
+        if row is None or bool(row[0]) or (mission_id and count == 0):
+            await self.refresh_forensic_projection(mission_id)
+
+    async def get_mission_forensics(self, mission_id: str) -> Optional[MissionForensics]:
+        await self.ensure_forensic_projection(mission_id)
+        async with aiosqlite.connect(self.db_path) as conn:
+            conn.row_factory = aiosqlite.Row
+            async with conn.execute("SELECT risk_level FROM missions WHERE mission_id=?", (mission_id,)) as cursor:
+                mission = await cursor.fetchone()
+            if mission is None:
+                return None
+            async with conn.execute("SELECT * FROM forensic_findings WHERE mission_id=? ORDER BY severity DESC, finding_id", (mission_id,)) as cursor:
+                finding_rows = [dict(row) for row in await cursor.fetchall()]
+            async with conn.execute("SELECT * FROM forensic_artifacts WHERE mission_id=? ORDER BY kind, artifact_id", (mission_id,)) as cursor:
+                artifact_rows = [dict(row) for row in await cursor.fetchall()]
+            async with conn.execute("SELECT * FROM forensic_changes WHERE mission_id=? ORDER BY change_id", (mission_id,)) as cursor:
+                change_rows = [dict(row) for row in await cursor.fetchall()]
+            async with conn.execute("SELECT * FROM mission_risk_signals WHERE mission_id=? ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, signal_id", (mission_id,)) as cursor:
+                signal_rows = [dict(row) for row in await cursor.fetchall()]
+        findings = []
+        for row in finding_rows:
+            row["evidence_ids"] = _safe_json_loads(row.pop("evidence_ids_json"), [])
+            row["quality_flags"] = _safe_json_loads(row.pop("quality_flags_json"), [])
+            findings.append(ForensicFinding(**row))
+        changes = []
+        for row in change_rows:
+            row["before_state"] = _safe_json_loads(row.pop("before_state_json"), None)
+            row["after_state"] = _safe_json_loads(row.pop("after_state_json"), None)
+            row["state_replay_available"] = bool(row["state_replay_available"])
+            row["quality_flags"] = _safe_json_loads(row.pop("quality_flags_json"), [])
+            changes.append(ForensicChange(**row))
+        return MissionForensics(
+            mission_id=mission_id, generated_at=time.time(), risk_level=mission["risk_level"],
+            summary={"findings": len(findings), "artifacts": len(artifact_rows), "changes": len(changes), "risk_signals": len(signal_rows)},
+            findings=findings, artifacts=[ForensicArtifact(**row) for row in artifact_rows],
+            changes=changes, risk_signals=[MissionRiskSignal(**row) for row in signal_rows],
+        )
+
     async def mission_facets(self) -> Dict[str, Any]:
         await self.ensure_mission_projection()
         async with aiosqlite.connect(self.db_path) as conn:
@@ -1909,7 +2225,11 @@ class TraceDB:
                 "SELECT severity, COUNT(*) AS count FROM missions GROUP BY severity"
             ) as cursor:
                 severities = {row["severity"]: row["count"] for row in await cursor.fetchall()}
-        return {"total": total, "lifecycles": lifecycles, "owners": owners, "severities": severities}
+            async with conn.execute("SELECT risk_level, COUNT(*) AS count FROM missions GROUP BY risk_level") as cursor:
+                risks = {row["risk_level"]: row["count"] for row in await cursor.fetchall()}
+            async with conn.execute("SELECT signal_type, COUNT(DISTINCT mission_id) AS count FROM mission_risk_signals GROUP BY signal_type") as cursor:
+                signals = {row["signal_type"]: row["count"] for row in await cursor.fetchall()}
+        return {"total": total, "lifecycles": lifecycles, "owners": owners, "severities": severities, "risks": risks, "signals": signals}
 
 
 _instance: Optional[TraceDB] = None
