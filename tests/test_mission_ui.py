@@ -63,5 +63,8 @@ def test_forensic_search_evidence_and_change_views_are_exposed():
     assert "/forensics" in script
     assert "unsafe_tool_denied" in script
     assert "mutation_without_approval" in script
+    assert "mutation_approval_unknown" in script
+    assert "Approval telemetry unavailable" in html
+    assert "pendingReload" in script
     assert "State playback unavailable" in script
     assert "renderEvidence" in script and "renderChanges" in script

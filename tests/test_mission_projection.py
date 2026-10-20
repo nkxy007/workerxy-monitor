@@ -1,3 +1,4 @@
+import asyncio
 import sqlite3
 import time
 
@@ -69,6 +70,34 @@ async def test_quality_flags_and_health_are_non_destructive(tmp_path):
     assert health["summary"]["stale_running"] == 1
     assert health["summary"]["orphan_spans"] == 1
     assert health["anomalies"]["orphan_span"] == 1
+
+
+@pytest.mark.asyncio
+async def test_concurrent_health_and_mission_reads_share_one_quality_refresh(tmp_path, monkeypatch):
+    db = TraceDB(tmp_path / "quality-concurrency.db")
+    await db.initialize()
+    await db.save_trace(Trace(
+        trace_id="concurrent-trace", session_id="concurrent-mission",
+        task_input="Check health", status=SpanStatus.DONE,
+        start_time=10, end_time=20,
+    ))
+    original = db.refresh_trace_quality
+    calls = 0
+
+    async def counted_refresh(stale_after_seconds=3600):
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.02)
+        return await original(stale_after_seconds=stale_after_seconds)
+
+    monkeypatch.setattr(db, "refresh_trace_quality", counted_refresh)
+    health, missions = await asyncio.gather(
+        db.telemetry_health(), db.refresh_mission_projection()
+    )
+
+    assert calls == 1
+    assert health["summary"]["total"] == 1
+    assert missions == {"missions": 1, "runs": 1}
 
 
 @pytest.mark.asyncio

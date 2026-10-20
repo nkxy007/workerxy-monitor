@@ -1,7 +1,7 @@
 (function (global) {
   'use strict';
 
-  const state = { items: [], selectedId: null, detail: null, timeline: null, forensics: null, selectedEventId: null, offset: 0, hasMore: false, loading: false, loaded: false, tab: 'outcome', filters: { q: '', lifecycle: '', owner: '', risk: '', signal: '', approval: '', verification: '', tool: '' }, eventFilters: { type: '', lane: '', status: '' } };
+  const state = { items: [], selectedId: null, detail: null, timeline: null, forensics: null, selectedEventId: null, offset: 0, hasMore: false, loading: false, pendingReload: false, loaded: false, tab: 'outcome', filters: { q: '', lifecycle: '', owner: '', risk: '', signal: '', approval: '', verification: '', tool: '' }, eventFilters: { type: '', lane: '', status: '' } };
   const LIMIT = 50;
 
   function escapeHTML(value) {
@@ -204,7 +204,7 @@
     lifecycle.value = state.filters.lifecycle;
     owner.value = state.filters.owner;
     const risks = ['critical', 'high', 'medium', 'low'];
-    const knownSignals = ['unsafe_tool_denied', 'approval_denied', 'mutation_without_approval', 'unverified_change', 'failed_rollback', 'repeated_retries', 'tool_failure'];
+    const knownSignals = ['unsafe_tool_denied', 'approval_denied', 'mutation_without_approval', 'mutation_approval_unknown', 'unverified_change', 'failed_rollback', 'repeated_retries', 'tool_failure'];
     risk.innerHTML = '<option value="">All risk levels</option>' + risks.map(key => `<option value="${key}">${escapeHTML(label(key))}${facets.risks?.[key] != null ? ` (${formatNumber(facets.risks[key])})` : ''}</option>`).join('');
     signal.innerHTML = '<option value="">All forensic signals</option>' + knownSignals.map(key => `<option value="${key}">${escapeHTML(label(key))}${facets.signals?.[key] != null ? ` (${formatNumber(facets.signals[key])})` : ''}</option>`).join('');
     risk.value = state.filters.risk;
@@ -212,17 +212,20 @@
   }
 
   async function loadMissions(reset) {
-    if (state.loading) return;
+    if (state.loading) {
+      if (reset === true) state.pendingReload = true;
+      return;
+    }
     if (state.loaded && !reset && state.items.length) return;
     state.loading = true;
     if (reset === true) { state.offset = 0; state.items = []; state.detail = null; state.timeline = null; state.forensics = null; }
     try {
       const params = new URLSearchParams({ limit: LIMIT, offset: state.offset });
       Object.entries(state.filters).forEach(([key, value]) => { if (value) params.set(key === 'q' ? 'q' : key, value); });
-      const [page, health] = await Promise.all([
-        fetchJSON(`/api/missions?${params}`),
-        fetchJSON('/api/telemetry/health').catch(() => null)
-      ]);
+      // A cold mission read can rebuild derived SQLite projections. Read health
+      // after it completes so the first UI load does not contend with that write.
+      const page = await fetchJSON(`/api/missions?${params}`);
+      const health = await fetchJSON('/api/telemetry/health').catch(() => null);
       state.items = reset === true ? page.items : state.items.concat(page.items);
       state.hasMore = page.has_more;
       state.offset = page.next_offset || state.offset;
@@ -235,7 +238,13 @@
     } catch (error) {
       $('mission-list').innerHTML = `<div class="mission-state"><i class="fa-solid fa-triangle-exclamation"></i><span>${escapeHTML(error.message)}</span><button class="mission-button" onclick="loadMissions(true)">Try again</button></div>`;
       $('mission-health').innerHTML = '<span class="mission-health-pill bad"><i class="fa-solid fa-plug-circle-xmark"></i> Telemetry unavailable</span>';
-    } finally { state.loading = false; }
+    } finally {
+      state.loading = false;
+      if (state.pendingReload) {
+        state.pendingReload = false;
+        void loadMissions(true);
+      }
+    }
   }
 
   function renderHero(mission) {

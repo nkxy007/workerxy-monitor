@@ -5,8 +5,10 @@ Async SQLite wrapper managing persistent traces, spans, and evaluation scores.
 from __future__ import annotations
 
 import asyncio
+import ast
 import json
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -132,17 +134,87 @@ def _resource_from(metadata: Dict[str, Any], payload: Any = None) -> Optional[st
     return None
 
 
-def _mutation_kind(name: str, payload: Any) -> str:
-    text = f"{name} {_payload_summary(payload, 600)}".lower()
-    internal_coordination = ("todo", "task_list", "scratchpad", "write_memory", "store_memory")
-    if any(term in name.lower() for term in internal_coordination):
+def _normalized_tool_call(name: Any, payload: Any) -> tuple[str, Any]:
+    """Recover a bounded tool name and arguments from legacy serialized calls."""
+    raw_name = str(name or "tool").strip()
+    parsed_payload = _safe_json_loads(payload, payload) if isinstance(payload, str) else payload
+    embedded: Any = None
+    if raw_name.startswith("{") and raw_name.endswith("}"):
+        try:
+            embedded = json.loads(raw_name)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            try:
+                embedded = ast.literal_eval(raw_name)
+            except (SyntaxError, ValueError, TypeError):
+                embedded = None
+    if isinstance(embedded, dict) and isinstance(embedded.get("name"), str):
+        raw_name = embedded["name"].strip() or "tool"
+        embedded_args = embedded.get("args", embedded.get("arguments"))
+        if parsed_payload in (None, "", {}):
+            parsed_payload = embedded_args
+        elif isinstance(embedded_args, dict) and isinstance(parsed_payload, dict):
+            parsed_payload = {**embedded_args, **parsed_payload}
+    return raw_name[:240], parsed_payload
+
+
+def _command_mutation_kind(payload: Any) -> str:
+    if not isinstance(payload, dict):
         return "unknown"
-    mutating = ("configure", "apply", "update", "delete", "create", "restart", "write", "set ", "rollback", "remediate")
-    read_only = ("show", "get", "list", "read", "search", "query", "check", "verify", "ping", "inspect", "diagnos")
-    if any(term in text for term in mutating):
+    command = payload.get("command", payload.get("commands", payload.get("cmd", payload.get("script"))))
+    if isinstance(command, list):
+        text = "\n".join(str(item) for item in command).lower()
+    elif command is not None:
+        text = str(command).lower()
+    else:
+        return "unknown"
+    write_patterns = (
+        r"(^|[;&|\n]\s*)(rm|mv|cp|mkdir|rmdir|touch|truncate|chmod|chown)\b",
+        r"\b(sed\s+-i|tee\s+|systemctl\s+(restart|start|stop|enable|disable)|service\s+\S+\s+(restart|start|stop))\b",
+        r"\b(configure\s+(terminal|exclusive|private)|conf\s+t|commit|rollback|reload|reboot|shutdown|install|uninstall)\b",
+        r"(^|[;\n]\s*)set\s+(?![-+])|(^|[;\n]\s*)delete\s+",
+        r"\b(write_text|write_bytes)\s*\(|\bopen\s*\([^\n]{0,160},\s*['\"](?:w|a|x|wb|ab)['\"]|\bzipfile\s*\([^\n]{0,160},\s*['\"]w['\"]",
+    )
+    if any(re.search(pattern, text) for pattern in write_patterns):
         return "write"
-    if any(term in text for term in read_only):
+    read_prefixes = (
+        "show ", "get ", "list ", "read ", "cat ", "head ", "tail ", "grep ",
+        "rg ", "find ", "ls", "pwd", "env", "printenv", "ping ", "traceroute ",
+        "dig ", "nslookup ", "curl ", "wget ", "test ", "check ", "verify ",
+    )
+    stripped = text.lstrip()
+    if any(stripped == prefix.rstrip() or stripped.startswith(prefix) for prefix in read_prefixes):
         return "read"
+    return "unknown"
+
+
+def _mutation_kind(name: str, payload: Any) -> str:
+    tool_name, normalized_payload = _normalized_tool_call(name, payload)
+    canonical = tool_name.lower().replace("-", "_")
+    tokens = set(filter(None, re.split(r"[^a-z0-9]+", canonical)))
+    coordination = (
+        "task", "subagent", "delegate", "handoff", "clarification", "schedule_mission",
+        "mission_resume", "todo", "task_list", "scratchpad", "memory_episode",
+        "write_memory", "store_memory", "add_step", "add_lessons",
+    )
+    if any(term in canonical for term in coordination):
+        return "unknown"
+    execution_terms = ("exec", "execute", "shell", "command", "ssh", "run_commands")
+    if any(term in canonical for term in execution_terms):
+        command_kind = _command_mutation_kind(normalized_payload)
+        if command_kind != "unknown":
+            return command_kind
+    read_verbs = {
+        "show", "get", "list", "read", "search", "query", "check", "verify", "ping",
+        "inspect", "diagnose", "lookup", "fetch", "describe", "view", "status",
+    }
+    if tokens & read_verbs:
+        return "read"
+    write_verbs = {
+        "configure", "apply", "update", "delete", "remove", "create", "restart", "reboot",
+        "write", "set", "rollback", "remediate", "patch", "install", "uninstall", "add",
+    }
+    if tokens & write_verbs:
+        return "write"
     return "unknown"
 
 
@@ -162,7 +234,9 @@ class TraceDB:
     def __init__(self, db_path: Optional[Path | str] = None) -> None:
         self.db_path = Path(db_path) if db_path else resolve_default_db_path()
         self._initialize_lock = asyncio.Lock()
+        self._quality_lock = asyncio.Lock()
         self._initialized = False
+        self._quality_refreshed_at = 0.0
         self._fresh_investigation_missions: set[str] = set()
         self._fresh_forensic_missions: set[str] = set()
 
@@ -1224,11 +1298,23 @@ class TraceDB:
                 "UPDATE projection_state SET dirty=1 WHERE name IN ('missions', 'investigations', 'forensics')"
             )
             await conn.commit()
+        self._quality_refreshed_at = now
         return {"updated": updated, "flagged": flagged}
+
+    async def ensure_trace_quality(
+        self, stale_after_seconds: int = 3600, max_age_seconds: int = 60
+    ) -> None:
+        """Serialize and briefly cache quality refreshes used by concurrent UI reads."""
+        if self._quality_refreshed_at >= time.time() - max_age_seconds:
+            return
+        async with self._quality_lock:
+            if self._quality_refreshed_at >= time.time() - max_age_seconds:
+                return
+            await self.refresh_trace_quality(stale_after_seconds=stale_after_seconds)
 
     async def telemetry_health(self, stale_after_seconds: int = 3600) -> Dict[str, Any]:
         """Return explainable telemetry-quality and ingestion health metrics."""
-        await self.refresh_trace_quality(stale_after_seconds=stale_after_seconds)
+        await self.ensure_trace_quality(stale_after_seconds=stale_after_seconds)
         async with aiosqlite.connect(self.db_path) as conn:
             conn.row_factory = aiosqlite.Row
             async with conn.execute(
@@ -1295,7 +1381,7 @@ class TraceDB:
         self, session_id: Optional[str] = None, stale_after_seconds: int = 3600
     ) -> Dict[str, int]:
         """Build deterministic mission/run projections from existing traces."""
-        await self.refresh_trace_quality(stale_after_seconds=stale_after_seconds)
+        await self.ensure_trace_quality(stale_after_seconds=stale_after_seconds)
         now = time.time()
         params: List[Any] = []
         where = ""
@@ -1715,13 +1801,16 @@ class TraceDB:
                         metadata = _safe_json_loads_dict(span.get("metadata_json"))
                         input_payload = _safe_json_loads(span.get("input_payload"), span.get("input_payload"))
                         output_payload = _safe_json_loads(span.get("output_payload"), span.get("output_payload"))
-                        event_type, category = _event_semantics(span)
+                        tool_name = str(span.get("name") or "tool")
+                        if span.get("kind") == "tool":
+                            tool_name, input_payload = _normalized_tool_call(tool_name, input_payload)
+                        event_type, category = _event_semantics({**span, "name": tool_name})
                         parent_span = span.get("parent_span_id")
                         flags = list(trace_flags)
                         if parent_span and parent_span not in span_ids:
                             flags.append("missing_parent_span")
                         target = _resource_from(metadata, input_payload)
-                        mutation = _mutation_kind(str(span.get("name") or ""), input_payload) if span.get("kind") == "tool" else None
+                        mutation = _mutation_kind(tool_name, input_payload) if span.get("kind") == "tool" else None
                         summary = _payload_summary(span.get("error_message") or output_payload or input_payload)
                         event_id = f"span:{span['span_id']}"
                         projected.append({
@@ -1730,7 +1819,7 @@ class TraceDB:
                             "parent_event_id": f"span:{parent_span}" if parent_span in span_ids else f"trace:{trace_id}:start",
                             "event_type": event_type, "category": category,
                             "actor": span.get("agent_name") or span.get("model"),
-                            "title": str(span.get("name") or event_type).replace("_", " "),
+                            "title": str(tool_name or event_type).replace("_", " "),
                             "summary": summary, "status": span.get("status") or "unknown",
                             "occurred_at": float(span.get("start_time") or trace.get("start_time") or 0),
                             "ended_at": span.get("end_time"), "duration_seconds": span.get("duration_seconds"),
@@ -1745,20 +1834,20 @@ class TraceDB:
                         if span.get("kind") == "tool":
                             action_rows[event_id] = {
                                 "action_id": f"action:{span['span_id']}", "event_id": event_id,
-                                "tool_name": str(span.get("name") or "tool"),
-                                "intent": _payload_summary(input_payload) or f"Run {span.get('name') or 'tool'}",
+                                "tool_name": tool_name,
+                                "intent": _payload_summary(input_payload) or f"Run {tool_name}",
                                 "target": target, "mutation_kind": mutation or "unknown",
                                 "approval_status": str(metadata.get("approval_status") or "unknown"),
                                 "result_summary": _payload_summary(span.get("error_message") or output_payload),
                                 "rollback_status": str(metadata.get("rollback_status") or "unknown"),
-                                "verification_status": str(metadata.get("verification_status") or ("verified" if "verif" in str(span.get("name") or "").lower() and span.get("status") == "done" else "unknown")),
+                                "verification_status": str(metadata.get("verification_status") or ("verified" if "verif" in tool_name.lower() and span.get("status") == "done" else "unknown")),
                                 "status": span.get("status") or "unknown",
                             }
                         if output_payload is not None or span.get("error_message"):
                             evidence_rows.append({
                                 "evidence_id": f"evidence:{span['span_id']}", "event_id": event_id,
                                 "kind": "error" if span.get("error_message") else "tool_result" if span.get("kind") == "tool" else "agent_output",
-                                "title": f"{span.get('name') or 'Step'} result",
+                                "title": f"{tool_name or 'Step'} result",
                                 "summary": _payload_summary(span.get("error_message") or output_payload),
                                 "resource": target, "confidence": .9 if span.get("kind") == "tool" else .72,
                                 "status": "failed" if span.get("error_message") else "observed",
@@ -1992,7 +2081,7 @@ class TraceDB:
             for current_id in mission_ids:
                 await self.ensure_investigation_projection(current_id)
         else:
-            await self.refresh_investigation_projection()
+            await self.ensure_investigation_projection()
 
         totals = {"findings": 0, "artifacts": 0, "changes": 0, "risk_signals": 0}
         rank = {"none": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
@@ -2104,8 +2193,15 @@ class TraceDB:
                     rollback = str(event.get("rollback_status") or "unknown").lower()
                     change_risk = "low"
                     flags: List[str] = []
-                    if approval not in {"granted", "approved", "not_required"}:
+                    approved_statuses = {"granted", "approved", "not_required"}
+                    missing_statuses = {"missing", "not_requested", "not_obtained", "bypassed", "absent"}
+                    unknown_statuses = {"", "unknown", "unavailable", "not_recorded"}
+                    if approval in missing_statuses:
                         change_risk = "high"; flags.append("approval_not_recorded")
+                    elif approval in unknown_statuses:
+                        change_risk = "medium"; flags.append("approval_unknown")
+                    elif approval not in approved_statuses and not denied:
+                        change_risk = "medium"; flags.append("approval_unknown")
                     if policy_denied or denied:
                         change_risk = "critical"
                     if verification not in {"verified", "passed", "success"}:
@@ -2130,7 +2226,10 @@ class TraceDB:
                     totals["changes"] += 1
                     if "approval_not_recorded" in flags:
                         add_signal(event, change_id, "mutation_without_approval", "high", "Mutation without recorded approval",
-                                   "A mutating tool ran without a granted, approved, or not-required authorization record.")
+                                   f"The authorization status was explicitly recorded as {approval} for this mutating action.")
+                    if "approval_unknown" in flags:
+                        add_signal(event, change_id, "mutation_approval_unknown", "medium", "Mutation approval evidence unavailable",
+                                   "A mutating action was observed, but its authorization status was not captured in telemetry.")
                     if "verification_not_recorded" in flags:
                         add_signal(event, change_id, "unverified_change", "medium", "Change not verified",
                                    "No successful verification record was captured after this change.")

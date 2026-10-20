@@ -69,8 +69,12 @@ Phase 4 verification covers deterministic rebuilds, normalized tool actions, evi
 - Explainable rules flag authorization denials, unsafe/policy-denied tools, mutations without recorded approval, unverified changes, failed rollbacks, repeated retries, and tool failures.
 - Mission search supports risk severity, forensic signal, authorization status, policy status through the API, verification status, and tool name. Risk then lifecycle drives attention ordering after projections are refreshed.
 - Mission detail adds Evidence and Changes views, while the inbox shows risk and signal counts.
+- Legacy serialized tool calls are normalized into bounded tool names and arguments before projection. Coordination, delegation, memory, and diagnostic read activity are excluded from change classification even when their descriptions mention a future mutation.
+- Unknown approval telemetry is reported separately as `mutation_approval_unknown` at medium risk. `mutation_without_approval` is reserved for an explicitly missing, bypassed, or unobtained authorization record; denied authorization remains a distinct high-risk signal.
+- An explicit projection refresh reuses the investigation projection it just built instead of rebuilding it during the forensic pass.
+- Concurrent mission and health reads share a serialized, short-lived telemetry-quality refresh so a cold Mission Control load does not contend for SQLite writes; filters changed during loading are replayed after the active request finishes.
 
-Phase 5 verification covers additive migration v3, deterministic forensic projections, snapshot availability, source-linked evidence/artifacts, explainable risk rules, indexed search paths, mission filters, HTTP contracts, and UI exposure. The full suite passes with `60 passed`.
+Phase 5 verification covers additive migration v3, deterministic forensic projections, snapshot availability, source-linked evidence/artifacts, explainable risk rules, indexed search paths, mission filters, HTTP contracts, UI exposure, serialized legacy calls, coordination false positives, diagnostic shell commands, concurrent cold loads, and refresh reuse. The full suite passes with `63 passed`. A disposable rebuild of current telemetry produced 489 missions and 3,084 actions with no serialized, `task`, or memory tool names in the change set; source telemetry was not modified.
 
 ## Product goal
 
