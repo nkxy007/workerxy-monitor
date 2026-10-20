@@ -1,7 +1,8 @@
 (function (global) {
   'use strict';
 
-  const state = { items: [], selectedId: null, detail: null, timeline: null, forensics: null, selectedEventId: null, offset: 0, hasMore: false, loading: false, pendingReload: false, loaded: false, tab: 'outcome', filters: { q: '', lifecycle: '', owner: '', risk: '', signal: '', approval: '', verification: '', tool: '' }, eventFilters: { type: '', lane: '', status: '' } };
+  const emptyFilters = () => ({ q: '', lifecycle: '', owner: '', risk: '', signal: '', approval: '', policy: '', verification: '', tool: '', resource: '', started_after: '', started_before: '' });
+  const state = { items: [], selectedId: null, detail: null, timeline: null, forensics: null, selectedEventId: null, offset: 0, hasMore: false, loading: false, pendingReload: false, loaded: false, tab: 'outcome', filters: emptyFilters(), savedSearches: [], activeSearchId: '', saveMode: 'create', eventFilters: { type: '', lane: '', status: '' } };
   const LIMIT = 50;
 
   function escapeHTML(value) {
@@ -150,6 +151,7 @@
     const route = new URLSearchParams();
     if (state.selectedId) route.set('mission', state.selectedId);
     if (state.tab !== 'outcome') route.set('tab', state.tab);
+    if (state.activeSearchId) route.set('saved_search', state.activeSearchId);
     Object.entries(state.filters).forEach(([key, value]) => { if (value) route.set(key, value); });
     history.replaceState(null, '', `#${route}`);
   }
@@ -161,6 +163,7 @@
       try { message = (await response.json()).detail || message; } catch (_) {}
       throw new Error(message);
     }
+    if (response.status === 204) return null;
     return response.json();
   }
 
@@ -209,6 +212,105 @@
     signal.innerHTML = '<option value="">All forensic signals</option>' + knownSignals.map(key => `<option value="${key}">${escapeHTML(label(key))}${facets.signals?.[key] != null ? ` (${formatNumber(facets.signals[key])})` : ''}</option>`).join('');
     risk.value = state.filters.risk;
     signal.value = state.filters.signal;
+  }
+
+  const toDateInput = value => value ? new Date(Number(value) * 1000).toISOString().slice(0, 10) : '';
+  const fromDateInput = (value, endOfDay) => value ? Math.floor(new Date(`${value}T${endOfDay ? '23:59:59' : '00:00:00'}`).getTime() / 1000) : '';
+
+  function syncFilterControls() {
+    const controls = {
+      'mission-search': 'q', 'mission-lifecycle': 'lifecycle', 'mission-owner': 'owner',
+      'mission-risk': 'risk', 'mission-signal': 'signal', 'mission-approval': 'approval',
+      'mission-policy': 'policy', 'mission-verification': 'verification',
+      'mission-tool': 'tool', 'mission-resource': 'resource'
+    };
+    Object.entries(controls).forEach(([id, key]) => { if ($(id)) $(id).value = state.filters[key] || ''; });
+    if ($('mission-started-after')) $('mission-started-after').value = toDateInput(state.filters.started_after);
+    if ($('mission-started-before')) $('mission-started-before').value = toDateInput(state.filters.started_before);
+  }
+
+  function currentSavedSearch() {
+    return state.savedSearches.find(item => item.search_id === state.activeSearchId) || null;
+  }
+
+  function renderSavedSearches() {
+    const select = $('mission-saved-search');
+    if (!select) return;
+    const builtins = state.savedSearches.filter(item => item.builtin);
+    const custom = state.savedSearches.filter(item => !item.builtin);
+    const options = items => items.map(item => `<option value="${escapeHTML(item.search_id)}">${escapeHTML(item.name)}</option>`).join('');
+    select.innerHTML = '<option value="">Saved investigations and presets</option>' +
+      (builtins.length ? `<optgroup label="Forensic presets">${options(builtins)}</optgroup>` : '') +
+      (custom.length ? `<optgroup label="Operator searches">${options(custom)}</optgroup>` : '');
+    select.value = state.activeSearchId;
+    const active = currentSavedSearch();
+    $('mission-update-search').disabled = !active || active.builtin;
+    $('mission-delete-search').disabled = !active || active.builtin;
+    $('mission-saved-search-description').textContent = active?.description || 'Reusable forensic investigations stay on this monitor.';
+  }
+
+  async function loadSavedSearches(selectId) {
+    const result = await fetchJSON('/api/mission-searches');
+    state.savedSearches = result.items || [];
+    if (selectId !== undefined) state.activeSearchId = selectId;
+    if (state.activeSearchId && !currentSavedSearch()) state.activeSearchId = '';
+    renderSavedSearches();
+  }
+
+  async function applySavedSearch(searchId) {
+    const item = state.savedSearches.find(search => search.search_id === searchId);
+    if (!item) return;
+    state.activeSearchId = item.search_id;
+    state.filters = { ...emptyFilters(), ...(item.filters || {}) };
+    state.selectedId = null;
+    syncFilterControls();
+    renderSavedSearches();
+    updateRoute();
+    await loadMissions(true);
+  }
+
+  function criteriaMarkup() {
+    const entries = Object.entries(state.filters).filter(([, value]) => value !== '' && value != null);
+    return entries.length
+      ? entries.map(([key, value]) => `<span>${escapeHTML(label(key))}: ${escapeHTML(key.startsWith('started_') ? toDateInput(value) : value)}</span>`).join('')
+      : '<span>All missions</span>';
+  }
+
+  function openSavedSearchDialog(mode) {
+    const active = currentSavedSearch();
+    state.saveMode = mode;
+    $('mission-save-search-title').textContent = mode === 'update' ? 'Update saved investigation' : 'Save investigation';
+    $('mission-saved-search-name').value = mode === 'update' && active ? active.name : '';
+    $('mission-saved-search-description-input').value = mode === 'update' && active ? active.description : '';
+    $('mission-saved-search-criteria').innerHTML = criteriaMarkup();
+    $('mission-save-search-dialog').showModal();
+    $('mission-saved-search-name').focus();
+  }
+
+  async function submitSavedSearch(event) {
+    event.preventDefault();
+    const active = currentSavedSearch();
+    const updating = state.saveMode === 'update' && active && !active.builtin;
+    const payload = {
+      name: $('mission-saved-search-name').value.trim(),
+      description: $('mission-saved-search-description-input').value.trim(),
+      filters: Object.fromEntries(Object.entries(state.filters).filter(([, value]) => value !== '' && value != null))
+    };
+    const item = await fetchJSON(updating ? `/api/mission-searches/${encodeURIComponent(active.search_id)}` : '/api/mission-searches', {
+      method: updating ? 'PUT' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+    });
+    $('mission-save-search-dialog').close();
+    await loadSavedSearches(item.search_id);
+    updateRoute();
+  }
+
+  async function deleteSavedSearch() {
+    const active = currentSavedSearch();
+    if (!active || active.builtin || !global.confirm(`Delete saved investigation “${active.name}”?`)) return;
+    await fetchJSON(`/api/mission-searches/${encodeURIComponent(active.search_id)}`, { method: 'DELETE' });
+    state.activeSearchId = '';
+    await loadSavedSearches('');
+    updateRoute();
   }
 
   async function loadMissions(reset) {
@@ -419,24 +521,27 @@
   function bindUI() {
     const route = new URLSearchParams(global.location?.hash?.replace(/^#/, '') || '');
     state.selectedId = route.get('mission');
+    state.activeSearchId = route.get('saved_search') || '';
     if (['outcome', 'activity', 'evidence', 'changes', 'messages', 'execution', 'quality'].includes(route.get('tab'))) state.tab = route.get('tab');
-    state.filters.q = route.get('q') || '';
-    state.filters.lifecycle = route.get('lifecycle') || '';
-    state.filters.owner = route.get('owner') || '';
-    state.filters.risk = route.get('risk') || '';
-    state.filters.signal = route.get('signal') || '';
-    state.filters.approval = route.get('approval') || '';
-    state.filters.verification = route.get('verification') || '';
-    state.filters.tool = route.get('tool') || '';
-    $('mission-search').value = state.filters.q;
-    $('mission-approval').value = state.filters.approval;
-    $('mission-verification').value = state.filters.verification;
+    Object.keys(state.filters).forEach(key => { state.filters[key] = route.get(key) || ''; });
+    for (const key of ['started_after', 'started_before']) {
+      if (state.filters[key]) state.filters[key] = Number(state.filters[key]);
+    }
+    syncFilterControls();
+    const changeFilter = (key, value) => { state.filters[key] = value; state.selectedId = null; updateRoute(); loadMissions(true); };
     $('mission-search')?.addEventListener('input', debounce(event => { state.filters.q = event.target.value.trim(); state.selectedId = null; updateRoute(); loadMissions(true); }, 250));
-    $('mission-lifecycle')?.addEventListener('change', event => { state.filters.lifecycle = event.target.value; state.selectedId = null; updateRoute(); loadMissions(true); });
-    $('mission-owner')?.addEventListener('change', event => { state.filters.owner = event.target.value; state.selectedId = null; updateRoute(); loadMissions(true); });
-    [['mission-risk', 'risk'], ['mission-signal', 'signal'], ['mission-approval', 'approval'], ['mission-verification', 'verification']].forEach(([id, key]) => $(id)?.addEventListener('change', event => { state.filters[key] = event.target.value; state.selectedId = null; updateRoute(); loadMissions(true); }));
-    $('mission-tool').value = state.filters.tool;
+    [['mission-lifecycle', 'lifecycle'], ['mission-owner', 'owner'], ['mission-risk', 'risk'], ['mission-signal', 'signal'], ['mission-approval', 'approval'], ['mission-policy', 'policy'], ['mission-verification', 'verification']].forEach(([id, key]) => $(id)?.addEventListener('change', event => changeFilter(key, event.target.value)));
     $('mission-tool')?.addEventListener('input', debounce(event => { state.filters.tool = event.target.value.trim(); state.selectedId = null; updateRoute(); loadMissions(true); }, 300));
+    $('mission-resource')?.addEventListener('input', debounce(event => changeFilter('resource', event.target.value.trim()), 300));
+    $('mission-started-after')?.addEventListener('change', event => changeFilter('started_after', fromDateInput(event.target.value, false)));
+    $('mission-started-before')?.addEventListener('change', event => changeFilter('started_before', fromDateInput(event.target.value, true)));
+    $('mission-saved-search')?.addEventListener('change', event => { if (event.target.value) applySavedSearch(event.target.value); else { state.activeSearchId = ''; renderSavedSearches(); updateRoute(); } });
+    $('mission-save-search')?.addEventListener('click', () => openSavedSearchDialog('create'));
+    $('mission-update-search')?.addEventListener('click', () => openSavedSearchDialog('update'));
+    $('mission-delete-search')?.addEventListener('click', () => deleteSavedSearch().catch(error => { $('mission-saved-search-description').textContent = error.message; }));
+    $('mission-save-search-close')?.addEventListener('click', () => $('mission-save-search-dialog').close());
+    $('mission-save-search-cancel')?.addEventListener('click', () => $('mission-save-search-dialog').close());
+    $('mission-save-search-form')?.addEventListener('submit', event => submitSavedSearch(event).catch(error => { $('mission-saved-search-criteria').innerHTML = `<span>${escapeHTML(error.message)}</span>`; }));
     $('mission-refresh')?.addEventListener('click', async () => {
       const button = $('mission-refresh');
       button.disabled = true;
@@ -445,6 +550,7 @@
       finally { button.disabled = false; }
     });
     $('mission-load-more')?.addEventListener('click', () => loadMissions('more'));
+    loadSavedSearches().catch(error => { $('mission-saved-search-description').textContent = error.message; });
     loadMissions(true);
   }
 

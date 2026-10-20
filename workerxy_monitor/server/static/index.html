@@ -102,6 +102,13 @@
     </section>
 
     <section class="mission-filters" aria-label="Mission filters">
+      <div class="mission-saved-searches">
+        <label><span class="sr-only">Saved investigation</span><select id="mission-saved-search"><option value="">Saved investigations and presets</option></select></label>
+        <button id="mission-save-search" type="button" class="mission-button"><i class="fa-regular fa-bookmark"></i> Save current</button>
+        <button id="mission-update-search" type="button" class="mission-button" disabled><i class="fa-solid fa-pen"></i> Update</button>
+        <button id="mission-delete-search" type="button" class="mission-button danger" disabled><i class="fa-regular fa-trash-can"></i> Delete</button>
+        <span id="mission-saved-search-description">Reusable forensic investigations stay on this monitor.</span>
+      </div>
       <label class="mission-search">
         <i class="fa-solid fa-magnifying-glass"></i>
         <span class="sr-only">Search missions</span>
@@ -120,8 +127,28 @@
       <label><span class="sr-only">Authorization</span><select id="mission-approval"><option value="">Any authorization</option><option value="denied">Authorization denied</option><option value="unknown">Approval telemetry unavailable</option><option value="not_requested">Approval explicitly not requested</option><option value="bypassed">Approval bypassed</option><option value="granted">Approval granted</option></select></label>
       <label><span class="sr-only">Verification</span><select id="mission-verification"><option value="">Any verification</option><option value="unknown">Not verified</option><option value="verified">Verified</option><option value="failed">Verification failed</option></select></label>
       <label class="mission-tool-search"><span class="sr-only">Tool name</span><input id="mission-tool" type="search" placeholder="Tool name…" autocomplete="off"></label>
+      <details class="mission-advanced-filters">
+        <summary><i class="fa-solid fa-sliders"></i> Advanced</summary>
+        <div>
+          <label><span>Policy</span><select id="mission-policy"><option value="">Any policy status</option><option value="denied">Policy denied</option><option value="blocked">Policy blocked</option><option value="unsafe">Unsafe</option><option value="unknown">Policy telemetry unavailable</option></select></label>
+          <label><span>Resource</span><input id="mission-resource" type="search" placeholder="Device, service, or target…" autocomplete="off"></label>
+          <label><span>Mission started after</span><input id="mission-started-after" type="date"></label>
+          <label><span>Mission started before</span><input id="mission-started-before" type="date"></label>
+        </div>
+      </details>
       <button id="mission-refresh" type="button" class="mission-button"><i class="fa-solid fa-rotate"></i> Refresh</button>
     </section>
+
+    <dialog id="mission-save-search-dialog" class="mission-dialog">
+      <form id="mission-save-search-form">
+        <div class="mission-dialog-heading"><div><span class="mission-eyebrow">Phase 6.1</span><h3 id="mission-save-search-title">Save investigation</h3></div><button id="mission-save-search-close" type="button" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+        <p>Save the active mission criteria for repeatable operational review.</p>
+        <label><span>Name</span><input id="mission-saved-search-name" required maxlength="120" placeholder="Example: Unverified edge changes"></label>
+        <label><span>Description</span><textarea id="mission-saved-search-description-input" maxlength="500" rows="3" placeholder="What should an operator investigate in this view?"></textarea></label>
+        <div id="mission-saved-search-criteria" class="mission-saved-search-criteria"></div>
+        <div class="mission-dialog-actions"><button id="mission-save-search-cancel" type="button" class="mission-button">Cancel</button><button type="submit" class="mission-button primary">Save investigation</button></div>
+      </form>
+    </dialog>
 
     <section class="mission-workspace">
       <aside class="mission-inbox" aria-label="Missions">

@@ -6,10 +6,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from workerxy_monitor.db.database import get_trace_db
 from workerxy_monitor.db.extractors import HistoricalDataIngestor
@@ -57,6 +58,47 @@ def _get_eveng_host() -> str:
     return saved if saved else _DEFAULT_EVENG_HOST
 
 
+_MISSION_SEARCH_STRING_FILTERS = {
+    "q", "lifecycle", "owner", "source", "risk", "signal", "approval",
+    "policy", "verification", "tool", "resource",
+}
+_MISSION_SEARCH_TIME_FILTERS = {"started_after", "started_before"}
+
+
+class MissionSavedSearchInput(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=500)
+    filters: Dict[str, Any] = Field(default_factory=dict)
+
+
+def _normalize_mission_search_filters(filters: Dict[str, Any]) -> Dict[str, Any]:
+    unknown = set(filters) - _MISSION_SEARCH_STRING_FILTERS - _MISSION_SEARCH_TIME_FILTERS
+    if unknown:
+        raise HTTPException(status_code=422, detail=f"Unsupported mission filters: {', '.join(sorted(unknown))}")
+    normalized: Dict[str, Any] = {}
+    for key in _MISSION_SEARCH_STRING_FILTERS:
+        value = filters.get(key)
+        if value is None or value == "":
+            continue
+        if not isinstance(value, str):
+            raise HTTPException(status_code=422, detail=f"Filter '{key}' must be text.")
+        value = value.strip()
+        if len(value) > 240:
+            raise HTTPException(status_code=422, detail=f"Filter '{key}' is too long.")
+        if value:
+            normalized[key] = value
+    for key in _MISSION_SEARCH_TIME_FILTERS:
+        value = filters.get(key)
+        if value is None or value == "":
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or float(value) < 0:
+            raise HTTPException(status_code=422, detail=f"Filter '{key}' must be a positive timestamp.")
+        normalized[key] = float(value)
+    if normalized.get("started_after", 0) > normalized.get("started_before", float("inf")):
+        raise HTTPException(status_code=422, detail="Start date must not be after end date.")
+    return normalized
+
+
 
 @router.get("/health")
 async def health_check():
@@ -85,6 +127,9 @@ async def list_missions(
     policy: Optional[str] = Query(default=None),
     verification: Optional[str] = Query(default=None),
     tool: Optional[str] = Query(default=None, max_length=120),
+    resource: Optional[str] = Query(default=None, max_length=240),
+    started_after: Optional[float] = Query(default=None, ge=0),
+    started_before: Optional[float] = Query(default=None, ge=0),
     q: Optional[str] = Query(default=None, max_length=240),
 ):
     """List attention-sorted mission projections without changing trace APIs."""
@@ -103,6 +148,9 @@ async def list_missions(
         policy_status=policy,
         verification_status=verification,
         tool_name=tool,
+        resource=resource,
+        started_after=started_after,
+        started_before=started_before,
     )
     has_more = len(page) > limit
     items = page[:limit]
@@ -114,6 +162,60 @@ async def list_missions(
         "has_more": has_more,
         "facets": await db.mission_facets(),
     }
+
+
+@router.get("/mission-searches")
+async def list_mission_saved_searches():
+    """List built-in forensic presets and durable operator searches."""
+    db = get_trace_db()
+    await db.initialize()
+    items = await db.list_mission_saved_searches()
+    return {"items": [item.model_dump(mode="json") for item in items]}
+
+
+@router.post("/mission-searches", status_code=201)
+async def create_mission_saved_search(payload: MissionSavedSearchInput):
+    db = get_trace_db()
+    await db.initialize()
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="Saved search name cannot be blank.")
+    filters = _normalize_mission_search_filters(payload.filters)
+    item = await db.create_mission_saved_search(
+        f"search-{uuid.uuid4()}", name, payload.description.strip(), filters
+    )
+    return item.model_dump(mode="json")
+
+
+@router.put("/mission-searches/{search_id}")
+async def update_mission_saved_search(search_id: str, payload: MissionSavedSearchInput):
+    db = get_trace_db()
+    await db.initialize()
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="Saved search name cannot be blank.")
+    try:
+        item = await db.update_mission_saved_search(
+            search_id, name, payload.description.strip(),
+            _normalize_mission_search_filters(payload.filters),
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    if item is None:
+        raise HTTPException(status_code=404, detail=f"Saved search '{search_id}' not found.")
+    return item.model_dump(mode="json")
+
+
+@router.delete("/mission-searches/{search_id}", status_code=204)
+async def delete_mission_saved_search(search_id: str):
+    db = get_trace_db()
+    await db.initialize()
+    try:
+        deleted = await db.delete_mission_saved_search(search_id)
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    if deleted is None:
+        raise HTTPException(status_code=404, detail=f"Saved search '{search_id}' not found.")
 
 
 @router.get("/missions/{mission_id}")

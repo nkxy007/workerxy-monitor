@@ -68,3 +68,19 @@ def test_forensic_search_evidence_and_change_views_are_exposed():
     assert "pendingReload" in script
     assert "State playback unavailable" in script
     assert "renderEvidence" in script and "renderChanges" in script
+
+
+def test_saved_investigations_support_presets_crud_and_advanced_filters():
+    script = (STATIC / "mission-view.js").read_text()
+    html = (STATIC / "index.html").read_text()
+
+    assert 'id="mission-saved-search"' in html
+    assert 'id="mission-save-search-dialog"' in html
+    assert 'id="mission-policy"' in html
+    assert 'id="mission-resource"' in html
+    assert 'id="mission-started-after"' in html
+    assert 'id="mission-started-before"' in html
+    assert "/api/mission-searches" in script
+    assert "applySavedSearch" in script
+    assert "submitSavedSearch" in script
+    assert "deleteSavedSearch" in script

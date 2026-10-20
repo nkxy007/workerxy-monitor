@@ -30,6 +30,30 @@
 .mission-tool-search input { width: 8.5rem; }
 .mission-button, .mission-load-more { border: 1px solid #334155; border-radius: .55rem; padding: .5rem .75rem; color: #dbe6f4; background: #162033; font-size: .72rem; font-weight: 700; transition: .15s ease; }
 .mission-button:hover, .mission-load-more:hover { border-color: #38bdf8; color: #7dd3fc; }
+.mission-button:disabled { cursor: not-allowed; opacity: .42; }
+.mission-button.danger:not(:disabled) { color: #fda4af; border-color: rgba(244,63,94,.35); }
+.mission-button.primary { color: #e0f2fe; border-color: #0369a1; background: #075985; }
+.mission-saved-searches { display: flex; flex: 1 0 100%; align-items: center; gap: .45rem; padding-bottom: .15rem; }
+.mission-saved-searches select { min-width: 18rem; }
+.mission-saved-searches > span { overflow: hidden; color: #71839a; font-size: .66rem; text-overflow: ellipsis; white-space: nowrap; }
+.mission-advanced-filters { position: relative; }
+.mission-advanced-filters > summary { height: 2.2rem; cursor: pointer; list-style: none; border: 1px solid var(--mission-border); border-radius: .55rem; padding: .55rem .72rem; color: #b9c7d8; background: #070d18; font-size: .72rem; }
+.mission-advanced-filters > summary::-webkit-details-marker { display: none; }
+.mission-advanced-filters > div { position: absolute; z-index: 20; top: 2.55rem; right: 0; display: grid; width: min(38rem, 90vw); grid-template-columns: repeat(2,minmax(0,1fr)); gap: .65rem; padding: .8rem; border: 1px solid #334155; border-radius: .65rem; background: #0b1322; box-shadow: 0 18px 45px rgba(0,0,0,.45); }
+.mission-advanced-filters label span, .mission-dialog label span { display: block; margin-bottom: .25rem; color: #8294aa; font-size: .61rem; }
+.mission-advanced-filters input, .mission-advanced-filters select { width: 100%; }
+.mission-dialog { width: min(34rem, calc(100vw - 2rem)); padding: 0; border: 1px solid #334155; border-radius: .85rem; color: #dce7f3; background: #0b1322; box-shadow: 0 25px 80px rgba(0,0,0,.65); }
+.mission-dialog::backdrop { background: rgba(2,6,23,.78); backdrop-filter: blur(3px); }
+.mission-dialog form { display: grid; gap: .8rem; padding: 1rem; }
+.mission-dialog-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
+.mission-dialog-heading h3 { margin-top: .1rem; color: #f1f5f9; font-size: 1rem; font-weight: 750; }
+.mission-dialog-heading button { padding: .25rem; color: #94a3b8; }
+.mission-dialog p { color: #91a2b7; font-size: .7rem; }
+.mission-dialog input, .mission-dialog textarea { width: 100%; border: 1px solid #334155; border-radius: .5rem; padding: .55rem .65rem; color: #e2e8f0; background: #060b14; font-size: .72rem; outline: none; }
+.mission-dialog input:focus, .mission-dialog textarea:focus { border-color: #0ea5e9; }
+.mission-saved-search-criteria { display: flex; flex-wrap: wrap; gap: .35rem; min-height: 2rem; padding: .6rem; border: 1px dashed #334155; border-radius: .5rem; }
+.mission-saved-search-criteria span { border-radius: 999px; padding: .2rem .42rem; color: #bae6fd; background: #082f49; font-size: .59rem; }
+.mission-dialog-actions { display: flex; justify-content: flex-end; gap: .5rem; }
 
 .mission-workspace { display: grid; grid-template-columns: minmax(19rem, 28rem) minmax(0, 1fr); flex: 1; min-height: 0; }
 .mission-inbox { display: flex; min-height: 0; flex-direction: column; border-right: 1px solid var(--mission-border); background: rgba(8, 14, 25, .88); }
@@ -219,6 +243,12 @@
   .mission-toolbar { align-items: flex-start; flex-direction: column; }
   .mission-health { justify-content: flex-start; }
   .mission-filters { align-items: stretch; flex-wrap: wrap; }
+  .mission-saved-searches { align-items: stretch; flex-direction: column; }
+  .mission-saved-searches select { width: 100%; min-width: 0; }
+  .mission-saved-searches > span { white-space: normal; }
+  .mission-advanced-filters { width: 100%; }
+  .mission-advanced-filters > summary { width: 100%; }
+  .mission-advanced-filters > div { position: static; width: 100%; grid-template-columns: 1fr; margin-top: .45rem; box-shadow: none; }
   .mission-search { width: 100%; }
   .mission-workspace { display: block; overflow: visible; }
   .mission-inbox { max-height: 24rem; border-right: 0; border-bottom: 1px solid var(--mission-border); }

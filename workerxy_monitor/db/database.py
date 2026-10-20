@@ -22,7 +22,7 @@ from workerxy_monitor.models.schema import (
     SpanStatus,
     Trace,
 )
-from workerxy_monitor.models.mission import Mission, MissionRun
+from workerxy_monitor.models.mission import Mission, MissionRun, MissionSavedSearch
 from workerxy_monitor.models.investigation import (
     InvestigationAction,
     InvestigationEvidence,
@@ -38,6 +38,18 @@ logger = logging.getLogger("workerxy_monitor.db")
 _DEFAULT_MONITOR_DB = Path.home() / ".workerxy_monitor" / "db" / "workerxy_traces.db"
 _DEFAULT_WORKERXY_DB = Path.home() / ".workerxy" / "db" / "workerxy_traces.db"
 _DEFAULT_NET_DEEPAGENT_DB = Path.home() / ".net-deepagent" / "traces" / "workerxy_traces.db"
+
+_BUILTIN_MISSION_SEARCHES = (
+    ("builtin-critical-risk", "Critical-risk missions", "Missions with the highest derived forensic risk.", {"risk": "critical"}),
+    ("builtin-unsafe-tool-denied", "Unsafe or policy-denied tools", "Tool activity blocked or marked unsafe by policy telemetry.", {"signal": "unsafe_tool_denied"}),
+    ("builtin-approval-denied", "Authorization denied", "Actions for which authorization was explicitly denied.", {"signal": "approval_denied"}),
+    ("builtin-unapproved-mutation", "Explicitly unapproved mutations", "Mutating actions explicitly recorded as missing, bypassed, or not requested authorization.", {"signal": "mutation_without_approval"}),
+    ("builtin-approval-unknown", "Mutation approval evidence unavailable", "Mutating actions whose approval state was not captured in telemetry.", {"signal": "mutation_approval_unknown"}),
+    ("builtin-unverified-change", "Unverified changes", "Changes without a captured successful verification.", {"signal": "unverified_change"}),
+    ("builtin-failed-rollback", "Failed rollbacks", "Missions containing a recorded failed rollback.", {"signal": "failed_rollback"}),
+    ("builtin-repeated-retries", "Repeated retries", "Missions with repeated retry activity.", {"signal": "repeated_retries"}),
+    ("builtin-tool-failure", "Tool failures", "Missions containing failed tool executions.", {"signal": "tool_failure"}),
+)
 
 
 def _safe_json_loads(val: Optional[str], default: Any = None) -> Any:
@@ -541,6 +553,18 @@ class TraceDB:
                 );
                 CREATE INDEX IF NOT EXISTS idx_telemetry_anomalies_trace
                     ON telemetry_anomalies(trace_id);
+
+                CREATE TABLE IF NOT EXISTS mission_saved_searches (
+                    search_id    TEXT PRIMARY KEY,
+                    name         TEXT NOT NULL,
+                    description  TEXT NOT NULL DEFAULT '',
+                    filters_json TEXT NOT NULL DEFAULT '{}',
+                    builtin      INTEGER NOT NULL DEFAULT 0,
+                    created_at   REAL NOT NULL,
+                    updated_at   REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_mission_saved_searches_builtin_name
+                    ON mission_saved_searches(builtin DESC, name);
             """)
 
             # Additive migrations preserve the existing trace UI and database.
@@ -565,6 +589,21 @@ class TraceDB:
             await conn.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at, description) VALUES(3, ?, ?)",
                 (time.time(), "Forensic findings, artifacts, changes, and mission risk signals"),
+            )
+            now = time.time()
+            for search_id, name, description, filters in _BUILTIN_MISSION_SEARCHES:
+                await conn.execute(
+                    """INSERT INTO mission_saved_searches(
+                           search_id, name, description, filters_json, builtin, created_at, updated_at
+                       ) VALUES(?,?,?,?,1,?,?)
+                       ON CONFLICT(search_id) DO UPDATE SET
+                           name=excluded.name, description=excluded.description,
+                           filters_json=excluded.filters_json, builtin=1""",
+                    (search_id, name, description, json.dumps(filters, sort_keys=True), now, now),
+                )
+            await conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations(version, applied_at, description) VALUES(4, ?, ?)",
+                (now, "Durable mission saved searches and forensic presets"),
             )
             await conn.execute("PRAGMA optimize")
             await conn.commit()
@@ -1652,6 +1691,9 @@ class TraceDB:
         policy_status: Optional[str] = None,
         verification_status: Optional[str] = None,
         tool_name: Optional[str] = None,
+        resource: Optional[str] = None,
+        started_after: Optional[float] = None,
+        started_before: Optional[float] = None,
     ) -> List[Mission]:
         await self.ensure_mission_projection()
         if any((risk_level, signal_type, approval_status, policy_status, verification_status, tool_name)):
@@ -1692,6 +1734,15 @@ class TraceDB:
         if tool_name:
             clauses.append("EXISTS (SELECT 1 FROM investigation_actions a JOIN investigation_events e ON e.event_id=a.event_id WHERE e.mission_id=m.mission_id AND a.tool_name LIKE ?)")
             params.append(f"%{tool_name}%")
+        if resource:
+            clauses.append("EXISTS (SELECT 1 FROM json_each(m.affected_resources_json) r WHERE CAST(r.value AS TEXT) LIKE ?)")
+            params.append(f"%{resource}%")
+        if started_after is not None:
+            clauses.append("m.started_at>=?")
+            params.append(float(started_after))
+        if started_before is not None:
+            clauses.append("m.started_at<=?")
+            params.append(float(started_before))
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         attention_order = (
             "CASE m.risk_level WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, "
@@ -1706,6 +1757,78 @@ class TraceDB:
                 (*params, max(1, min(int(limit), 500)), max(0, int(offset))),
             ) as cursor:
                 return [self._mission_from_row(dict(row)) for row in await cursor.fetchall()]
+
+    @staticmethod
+    def _saved_search_from_row(row: Dict[str, Any]) -> MissionSavedSearch:
+        return MissionSavedSearch(
+            search_id=row["search_id"], name=row["name"], description=row.get("description") or "",
+            filters=_safe_json_loads_dict(row.get("filters_json")), builtin=bool(row.get("builtin")),
+            created_at=float(row["created_at"]), updated_at=float(row["updated_at"]),
+        )
+
+    async def list_mission_saved_searches(self) -> List[MissionSavedSearch]:
+        await self.initialize()
+        async with aiosqlite.connect(self.db_path) as conn:
+            conn.row_factory = aiosqlite.Row
+            async with conn.execute(
+                "SELECT * FROM mission_saved_searches ORDER BY builtin DESC, name COLLATE NOCASE, search_id"
+            ) as cursor:
+                return [self._saved_search_from_row(dict(row)) for row in await cursor.fetchall()]
+
+    async def get_mission_saved_search(self, search_id: str) -> Optional[MissionSavedSearch]:
+        await self.initialize()
+        async with aiosqlite.connect(self.db_path) as conn:
+            conn.row_factory = aiosqlite.Row
+            async with conn.execute(
+                "SELECT * FROM mission_saved_searches WHERE search_id=?", (search_id,)
+            ) as cursor:
+                row = await cursor.fetchone()
+        return self._saved_search_from_row(dict(row)) if row else None
+
+    async def create_mission_saved_search(
+        self, search_id: str, name: str, description: str, filters: Dict[str, Any]
+    ) -> MissionSavedSearch:
+        await self.initialize()
+        now = time.time()
+        async with aiosqlite.connect(self.db_path) as conn:
+            await conn.execute("PRAGMA busy_timeout=5000")
+            await conn.execute(
+                "INSERT INTO mission_saved_searches VALUES(?,?,?,?,0,?,?)",
+                (search_id, name, description, json.dumps(filters, sort_keys=True), now, now),
+            )
+            await conn.commit()
+        result = await self.get_mission_saved_search(search_id)
+        assert result is not None
+        return result
+
+    async def update_mission_saved_search(
+        self, search_id: str, name: str, description: str, filters: Dict[str, Any]
+    ) -> Optional[MissionSavedSearch]:
+        existing = await self.get_mission_saved_search(search_id)
+        if existing is None:
+            return None
+        if existing.builtin:
+            raise ValueError("Built-in searches cannot be modified.")
+        async with aiosqlite.connect(self.db_path) as conn:
+            await conn.execute("PRAGMA busy_timeout=5000")
+            await conn.execute(
+                "UPDATE mission_saved_searches SET name=?,description=?,filters_json=?,updated_at=? WHERE search_id=?",
+                (name, description, json.dumps(filters, sort_keys=True), time.time(), search_id),
+            )
+            await conn.commit()
+        return await self.get_mission_saved_search(search_id)
+
+    async def delete_mission_saved_search(self, search_id: str) -> Optional[bool]:
+        existing = await self.get_mission_saved_search(search_id)
+        if existing is None:
+            return None
+        if existing.builtin:
+            raise ValueError("Built-in searches cannot be deleted.")
+        async with aiosqlite.connect(self.db_path) as conn:
+            await conn.execute("PRAGMA busy_timeout=5000")
+            await conn.execute("DELETE FROM mission_saved_searches WHERE search_id=?", (search_id,))
+            await conn.commit()
+        return True
 
     async def get_mission(self, mission_id: str) -> Optional[Mission]:
         await self.ensure_mission_projection()

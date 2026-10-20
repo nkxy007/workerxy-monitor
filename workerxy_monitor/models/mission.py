@@ -64,3 +64,14 @@ class Mission(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict)
     runs: List[MissionRun] = Field(default_factory=list)
     traces: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class MissionSavedSearch(BaseModel):
+    """Durable operator-defined or built-in mission investigation criteria."""
+    search_id: str
+    name: str
+    description: str = ""
+    filters: Dict[str, Any] = Field(default_factory=dict)
+    builtin: bool = False
+    created_at: float
+    updated_at: float

@@ -12,7 +12,7 @@ Last updated: 2026-10-20
 | Phase 3 — Mission-first UI shell | Complete | Mission Control is now the default view, with attention-first inbox, health and quality signals, filtering, pagination, responsive mission detail, outcome/activity/message/execution/quality sections, shareable selection/filter state, and trace drill-down. The existing Trace & Replay view remains intact. |
 | Phase 4 — Investigation timeline and execution drill-down | Complete | Durable normalized events, action/evidence projections, semantic tool cards, filters, narrative timeline, parallel lanes, derived critical path, partial-data warnings, execution playback, and bidirectional mission/span drill-down. |
 | Phase 5 — Evidence, change, and state visibility | Complete | Durable findings, artifacts, changes, explainable risk signals, authorization/policy/verification chains, snapshot-backed state diffs, explicit unavailable-state handling, Evidence/Changes views, and forensic mission search. |
-| Phase 6 — Quality, analytics, and automated detection | Next | Turn forensic criteria into saved searches, cohort analytics, risk rules/alerts, regressions, and drill-down from aggregate detections to mission evidence. |
+| Phase 6 — Quality, analytics, and automated detection | In progress | Phase 6.1 complete: durable saved investigations, built-in forensic presets, advanced criteria, and operator CRUD. Next: configurable risk rules and review workflow. |
 | Phase 7 | Not started | Live operation and hardening. |
 
 ### Phase 1–5 API contract
@@ -23,6 +23,7 @@ Last updated: 2026-10-20
 - `GET /api/missions/{mission_id}/timeline` — normalized, filterable investigation events with linked actions and evidence.
 - `GET /api/missions/{mission_id}/forensics` — findings, artifacts, mutations, authorization/policy/verification chains, state availability, and explainable risk signals.
 - `POST /api/missions/refresh` — explicit rebuild of derived mission/run/investigation/forensic projections without changing source telemetry.
+- `GET/POST /api/mission-searches` and `PUT/DELETE /api/mission-searches/{search_id}` — durable built-in and operator-defined mission investigations.
 - Existing trace, evaluation, analytics, benchmark, CLI, and static UI contracts are unchanged.
 
 Mission projections are derived and rebuildable. Source traces and spans remain authoritative. Trace status is never rewritten merely because a run is stale; staleness is exposed as a quality flag and mission lifecycle instead.
@@ -75,6 +76,17 @@ Phase 4 verification covers deterministic rebuilds, normalized tool actions, evi
 - Concurrent mission and health reads share a serialized, short-lived telemetry-quality refresh so a cold Mission Control load does not contend for SQLite writes; filters changed during loading are replayed after the active request finishes.
 
 Phase 5 verification covers additive migration v3, deterministic forensic projections, snapshot availability, source-linked evidence/artifacts, explainable risk rules, indexed search paths, mission filters, HTTP contracts, UI exposure, serialized legacy calls, coordination false positives, diagnostic shell commands, concurrent cold loads, and refresh reuse. The full suite passes with `63 passed`. A disposable rebuild of current telemetry produced 489 missions and 3,084 actions with no serialized, `task`, or memory tool names in the change set; source telemetry was not modified.
+
+### Phase 6.1 delivered — saved investigations and forensic presets
+
+- Additive migration v4 introduces durable `mission_saved_searches` records in the monitor database; saved investigations survive reloads and process restarts without changing source traces or spans.
+- Nine maintained built-in presets cover critical risk, unsafe/policy-denied tools, authorization denial, explicit unapproved mutations, missing approval evidence, unverified changes, failed rollbacks, repeated retries, and tool failures.
+- Operators can apply a preset, save the current criteria, update or delete their own saved investigation, and retain shareable URL criteria. Built-in presets are protected from modification and deletion.
+- Mission criteria now include policy status, affected resource, and mission start-date boundaries in addition to text, lifecycle, owner, risk, signal, authorization, verification, source, and tool.
+- Server-side validation rejects unsupported criteria, invalid value types, reversed date ranges, and attempts to alter built-in presets.
+- Mission Control exposes saved investigations ahead of ad hoc filters, with a bounded save dialog and responsive advanced-filter controls.
+
+Phase 6.1 verification covers migration and index use, preset seeding, durable CRUD, built-in protection, filter validation, resource/date filtering, URL preservation, and browser create/update/delete flows. The full suite passes with `67 passed`. A disposable copy of current telemetry migrated with database integrity intact; all nine presets and a custom saved investigation persisted after reopening the database. Desktop and 390×844 mobile browser checks completed without API failures, script errors, or document-level overflow.
 
 ## Product goal
 
