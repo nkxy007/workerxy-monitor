@@ -1,0 +1,347 @@
+(function (global) {
+  'use strict';
+
+  const state = { items: [], selectedId: null, detail: null, offset: 0, hasMore: false, loading: false, loaded: false, tab: 'outcome', filters: { q: '', lifecycle: '', owner: '' } };
+  const LIMIT = 50;
+
+  function escapeHTML(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, char => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    })[char]);
+  }
+
+  function safeURL(value) {
+    try {
+      const url = new URL(String(value));
+      return ['http:', 'https:'].includes(url.protocol) ? escapeHTML(url.href) : null;
+    } catch (_) { return null; }
+  }
+
+  function inlineMarkdown(value) {
+    let text = escapeHTML(value);
+    text = text.replace(/`([^`]+)`/g, '<code>$1</code>');
+    text = text.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => {
+      const safe = safeURL(url);
+      return safe ? `<a href="${safe}" target="_blank" rel="noopener noreferrer">${label}</a>` : label;
+    });
+    return text;
+  }
+
+  function renderMarkdown(value) {
+    const source = String(value == null ? '' : value).replace(/\r\n/g, '\n');
+    const blocks = source.split(/(```[\s\S]*?```)/g);
+    return blocks.map(block => {
+      if (block.startsWith('```') && block.endsWith('```')) {
+        const body = block.slice(3, -3).replace(/^[^\n]*\n/, '');
+        return `<pre><code>${escapeHTML(body)}</code></pre>`;
+      }
+      const lines = block.split('\n');
+      let inList = false;
+      let output = '';
+      lines.forEach(line => {
+        const heading = line.match(/^(#{1,3})\s+(.+)$/);
+        const list = line.match(/^\s*[-*]\s+(.+)$/);
+        if (heading) {
+          if (inList) { output += '</ul>'; inList = false; }
+          const level = heading[1].length;
+          output += `<h${level}>${inlineMarkdown(heading[2])}</h${level}>`;
+        } else if (list) {
+          if (!inList) { output += '<ul>'; inList = true; }
+          output += `<li>${inlineMarkdown(list[1])}</li>`;
+        } else {
+          if (inList) { output += '</ul>'; inList = false; }
+          if (line.trim()) output += `<p>${inlineMarkdown(line)}</p>`;
+        }
+      });
+      if (inList) output += '</ul>';
+      return output;
+    }).join('');
+  }
+
+  function parsePayload(value) {
+    if (typeof value !== 'string') return value;
+    const trimmed = value.trim();
+    if (!trimmed || !['{', '['].includes(trimmed[0])) return value;
+    try { return JSON.parse(trimmed); } catch (_) { return value; }
+  }
+
+  function textFromContent(content) {
+    if (content == null) return '';
+    if (typeof content === 'string') return content;
+    if (Array.isArray(content)) return content.map(textFromContent).filter(Boolean).join('\n\n');
+    if (typeof content === 'object') {
+      if (typeof content.text === 'string') return content.text;
+      if (typeof content.content === 'string' || Array.isArray(content.content)) return textFromContent(content.content);
+      if (typeof content.output === 'string') return content.output;
+      if (typeof content.result === 'string') return content.result;
+    }
+    return '';
+  }
+
+  function normalizeMessages(payload, fallbackRole) {
+    const value = parsePayload(payload);
+    if (value == null || value === '') return [];
+    if (typeof value === 'string') return [{ role: fallbackRole || 'message', content: value }];
+    if (Array.isArray(value)) {
+      const messages = value.flatMap(item => normalizeMessages(item, fallbackRole));
+      return messages.length ? messages : [{ role: fallbackRole || 'message', content: JSON.stringify(value, null, 2), raw: true }];
+    }
+    if (typeof value === 'object') {
+      if (Array.isArray(value.messages)) return normalizeMessages(value.messages, fallbackRole);
+      const role = value.role || value.type || value.name || fallbackRole || 'message';
+      const content = textFromContent(value.content != null ? value.content : value);
+      const calls = value.tool_calls || value.toolCalls;
+      const messages = [];
+      if (content) messages.push({ role, content });
+      if (Array.isArray(calls)) calls.forEach(call => messages.push({
+        role: 'tool call',
+        content: `${call.function?.name || call.name || 'tool'}\n${JSON.stringify(call.function?.arguments || call.arguments || {}, null, 2)}`,
+        raw: true
+      }));
+      if (messages.length) return messages;
+      return [{ role, content: JSON.stringify(value, null, 2), raw: true }];
+    }
+    return [{ role: fallbackRole || 'message', content: String(value) }];
+  }
+
+  function renderMessage(message) {
+    const content = String(message.content || '');
+    const oversized = content.length > 12000;
+    const visible = oversized ? content.slice(0, 12000) : content;
+    const body = message.raw ? `<pre><code>${escapeHTML(visible)}</code></pre>` : renderMarkdown(visible);
+    return `<section class="mission-message">
+      <div class="mission-message-head"><strong>${escapeHTML(message.role || 'message')}</strong><span>${content.length.toLocaleString()} characters</span></div>
+      <div class="mission-message-body mission-prose${oversized ? ' mission-truncated' : ''}">${body || '<span class="mission-muted">Empty message</span>'}</div>
+      ${oversized ? `<div class="mission-message-body"><details><summary>Show full escaped payload</summary><pre><code>${escapeHTML(content)}</code></pre></details></div>` : ''}
+    </section>`;
+  }
+
+  const MessageRenderer = {
+    escapeHTML,
+    normalize: normalizeMessages,
+    render(payload, fallbackRole) { return normalizeMessages(payload, fallbackRole).map(renderMessage).join(''); }
+  };
+  global.WorkerXYMessageRenderer = MessageRenderer;
+
+  const $ = id => typeof document === 'undefined' ? null : document.getElementById(id);
+  const formatNumber = value => Number(value || 0).toLocaleString();
+  const formatCost = value => `$${Number(value || 0).toFixed(Number(value || 0) < .01 ? 4 : 2)}`;
+  const formatTime = value => value ? new Date(Number(value) * 1000).toLocaleString() : 'Unknown';
+  const relativeTime = value => {
+    if (!value) return 'unknown';
+    const seconds = Math.max(0, Date.now() / 1000 - Number(value));
+    if (seconds < 60) return 'just now';
+    if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+    if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
+    return `${Math.floor(seconds / 86400)}d ago`;
+  };
+  const duration = seconds => {
+    const value = Number(seconds || 0);
+    if (value < 60) return `${value.toFixed(1)}s`;
+    if (value < 3600) return `${Math.floor(value / 60)}m ${Math.round(value % 60)}s`;
+    return `${Math.floor(value / 3600)}h ${Math.round((value % 3600) / 60)}m`;
+  };
+  const label = value => String(value || 'unknown').replace(/_/g, ' ');
+
+  function updateRoute() {
+    if (typeof history === 'undefined') return;
+    const route = new URLSearchParams();
+    if (state.selectedId) route.set('mission', state.selectedId);
+    if (state.tab !== 'outcome') route.set('tab', state.tab);
+    Object.entries(state.filters).forEach(([key, value]) => { if (value) route.set(key, value); });
+    history.replaceState(null, '', `#${route}`);
+  }
+
+  async function fetchJSON(url, options) {
+    const response = await fetch(url, options);
+    if (!response.ok) {
+      let message = `Request failed (${response.status})`;
+      try { message = (await response.json()).detail || message; } catch (_) {}
+      throw new Error(message);
+    }
+    return response.json();
+  }
+
+  function renderHealth(health) {
+    const summary = health.summary || {};
+    const incomplete = Number(summary.incomplete_traces || 0);
+    const stale = Number(summary.stale_running || 0);
+    const orphans = Number(summary.orphan_spans || 0);
+    $('mission-health').innerHTML = `
+      <span class="mission-health-pill good"><i class="fa-solid fa-shield-halved"></i> ${escapeHTML(label(health.access_mode))}</span>
+      <span class="mission-health-pill ${incomplete ? 'warn' : 'good'}"><i class="fa-solid fa-wave-square"></i> ${formatNumber(incomplete)} incomplete</span>
+      <span class="mission-health-pill ${stale ? 'warn' : 'good'}"><i class="fa-regular fa-clock"></i> ${formatNumber(stale)} stale</span>
+      <span class="mission-health-pill ${orphans ? 'bad' : 'good'}"><i class="fa-solid fa-link-slash"></i> ${formatNumber(orphans)} orphan spans</span>`;
+  }
+
+  function renderMissionList() {
+    const container = $('mission-list');
+    $('mission-count').textContent = formatNumber(state.items.length);
+    $('mission-load-more').classList.toggle('hidden', !state.hasMore);
+    if (!state.items.length) {
+      container.innerHTML = '<div class="mission-state"><i class="fa-regular fa-folder-open"></i><span>No missions match these filters.</span></div>';
+      return;
+    }
+    container.innerHTML = state.items.map(mission => `
+      <button class="mission-item${state.selectedId === mission.mission_id ? ' active' : ''}" data-mission-id="${escapeHTML(mission.mission_id)}" type="button">
+        <div class="mission-item-top"><span class="mission-item-title">${escapeHTML(mission.title || mission.objective || 'Untitled mission')}</span><span class="mission-badge ${escapeHTML(mission.lifecycle)}">${escapeHTML(label(mission.lifecycle))}</span></div>
+        <div class="mission-item-objective">${escapeHTML(mission.objective || 'No objective captured')}</div>
+        <div class="mission-item-meta"><span><i class="fa-regular fa-user"></i> ${escapeHTML(mission.owner || 'unattributed')}</span><span>${escapeHTML(relativeTime(mission.last_activity_at || mission.updated_at))}</span></div>
+        <div class="mission-item-stats"><span><i class="fa-solid fa-route"></i> ${formatNumber(mission.run_count)} runs</span><span><i class="fa-solid fa-coins"></i> ${formatNumber(mission.total_tokens)} tokens</span><span><i class="fa-solid fa-triangle-exclamation"></i> ${formatNumber(mission.error_count)} errors</span></div>
+      </button>`).join('');
+    container.querySelectorAll('[data-mission-id]').forEach(button => button.addEventListener('click', () => selectMission(button.dataset.missionId)));
+  }
+
+  function populateFacets(facets) {
+    const lifecycle = $('mission-lifecycle');
+    const owner = $('mission-owner');
+    lifecycle.innerHTML = '<option value="">All states</option>' + Object.entries(facets.lifecycles || {}).map(([key, count]) => `<option value="${escapeHTML(key)}">${escapeHTML(label(key))} (${formatNumber(count)})</option>`).join('');
+    owner.innerHTML = '<option value="">All owners</option>' + Object.entries(facets.owners || {}).filter(([key]) => key !== 'unattributed').map(([key, count]) => `<option value="${escapeHTML(key)}">${escapeHTML(key)} (${formatNumber(count)})</option>`).join('');
+    lifecycle.value = state.filters.lifecycle;
+    owner.value = state.filters.owner;
+  }
+
+  async function loadMissions(reset) {
+    if (state.loading) return;
+    if (state.loaded && !reset && state.items.length) return;
+    state.loading = true;
+    if (reset === true) { state.offset = 0; state.items = []; state.detail = null; }
+    try {
+      const params = new URLSearchParams({ limit: LIMIT, offset: state.offset });
+      const query = state.filters.q;
+      const lifecycle = state.filters.lifecycle;
+      const owner = state.filters.owner;
+      if (query) params.set('q', query);
+      if (lifecycle) params.set('lifecycle', lifecycle);
+      if (owner) params.set('owner', owner);
+      const [page, health] = await Promise.all([
+        fetchJSON(`/api/missions?${params}`),
+        fetchJSON('/api/telemetry/health').catch(() => null)
+      ]);
+      state.items = reset === true ? page.items : state.items.concat(page.items);
+      state.hasMore = page.has_more;
+      state.offset = page.next_offset || state.offset;
+      state.loaded = true;
+      populateFacets(page.facets || {});
+      renderMissionList();
+      if (health) renderHealth(health);
+      if (!state.selectedId && state.items.length) await selectMission(state.items[0].mission_id, false);
+      else if (state.selectedId && !state.detail) await selectMission(state.selectedId, false);
+    } catch (error) {
+      $('mission-list').innerHTML = `<div class="mission-state"><i class="fa-solid fa-triangle-exclamation"></i><span>${escapeHTML(error.message)}</span><button class="mission-button" onclick="loadMissions(true)">Try again</button></div>`;
+      $('mission-health').innerHTML = '<span class="mission-health-pill bad"><i class="fa-solid fa-plug-circle-xmark"></i> Telemetry unavailable</span>';
+    } finally { state.loading = false; }
+  }
+
+  function renderHero(mission) {
+    const resources = (mission.affected_resources || []).slice(0, 4).join(', ') || 'None identified';
+    return `<header class="mission-hero">
+      <div class="mission-hero-top"><div><span class="mission-badge ${escapeHTML(mission.lifecycle)}">${escapeHTML(label(mission.lifecycle))}</span><h2>${escapeHTML(mission.title || 'Untitled mission')}</h2><p class="mission-hero-objective">${escapeHTML(mission.objective || 'No objective captured')}</p></div><span class="mission-id" title="Mission identity">${escapeHTML(mission.mission_id)}</span></div>
+      <div class="mission-hero-meta"><span><i class="fa-regular fa-user"></i>${escapeHTML(mission.owner || 'Unattributed')}</span><span><i class="fa-solid fa-robot"></i>${escapeHTML((mission.active_agents || []).join(', ') || 'No active agent')}</span><span><i class="fa-solid fa-crosshairs"></i>${escapeHTML(resources)}</span><span><i class="fa-regular fa-clock"></i>Updated ${escapeHTML(relativeTime(mission.last_activity_at || mission.updated_at))}</span></div>
+      <div class="mission-kpis">
+        <div class="mission-kpi"><span>Current step</span><strong title="${escapeHTML(mission.current_step || '')}">${escapeHTML(mission.current_step || 'No step captured')}</strong></div>
+        <div class="mission-kpi"><span>Verification</span><strong>${escapeHTML(label(mission.verification_status))}</strong></div>
+        <div class="mission-kpi"><span>Runs / traces</span><strong>${formatNumber(mission.run_count)} / ${formatNumber(mission.trace_count)}</strong></div>
+        <div class="mission-kpi"><span>Tokens / cost</span><strong>${formatNumber(mission.total_tokens)} · ${formatCost(mission.total_cost_usd)}</strong></div>
+        <div class="mission-kpi"><span>Telemetry quality</span><strong>${Math.round(Number(mission.completeness || 0) * 100)}% complete</strong></div>
+      </div>
+    </header>`;
+  }
+
+  function latestOutput(mission) {
+    const traces = (mission.traces || []).slice().reverse();
+    return traces.find(trace => trace.task_output)?.task_output || mission.outcome_summary || '';
+  }
+
+  function renderOutcome(mission) {
+    const output = latestOutput(mission);
+    return `<div class="mission-panel"><section class="mission-section"><div class="mission-section-label">Latest outcome</div><h3>Agent conclusion</h3><div class="mission-prose">${output ? MessageRenderer.render(output, 'assistant') : '<p class="mission-muted">No outcome has been captured yet.</p>'}</div></section><section class="mission-section"><div class="mission-section-label">Operational context</div><h3>What matters now</h3><div class="mission-chip-list">${(mission.affected_resources || []).map(item => `<span class="mission-chip"><i class="fa-solid fa-server"></i> ${escapeHTML(item)}</span>`).join('') || '<span class="mission-muted">No affected resources identified.</span>'}</div>${mission.pending_action ? `<p class="mission-prose" style="margin-top:.7rem"><strong>Pending action:</strong> ${escapeHTML(mission.pending_action)}</p>` : ''}</section></div>`;
+  }
+
+  function renderActivity(mission) {
+    const runs = mission.runs || [];
+    return `<div class="mission-panel"><section class="mission-section"><h3>Run activity</h3><div class="mission-timeline">${runs.map(run => `<div class="mission-event"><div class="mission-event-head"><span>${escapeHTML(run.title || run.current_step || run.kind || 'Agent run')}</span><time>${escapeHTML(formatTime(run.started_at))}</time></div><p>${escapeHTML(run.agent || 'Unattributed agent')} · ${escapeHTML(label(run.state))} · ${formatNumber(run.total_spans)} spans${run.error_count ? ` · ${formatNumber(run.error_count)} errors` : ''}</p></div>`).join('') || '<p class="mission-muted">No run activity is available.</p>'}</div></section></div>`;
+  }
+
+  function renderMessages(mission) {
+    const messages = (mission.traces || []).map(trace => `<section class="mission-section"><div class="mission-section-label">${escapeHTML(trace.run_id || trace.trace_id)} · ${escapeHTML(formatTime(trace.start_time))}</div><h3>Input</h3>${MessageRenderer.render(trace.task_input, 'user') || '<p class="mission-muted">No input captured.</p>'}<h3 style="margin-top:1rem">Output</h3>${MessageRenderer.render(trace.task_output, 'assistant') || '<p class="mission-muted">No output captured.</p>'}</section>`).join('');
+    return `<div class="mission-panel">${messages || '<section class="mission-section"><p class="mission-muted">No messages are available.</p></section>'}</div>`;
+  }
+
+  function renderExecution(mission) {
+    return `<div class="mission-panel"><section class="mission-section"><h3>Runs and source traces</h3>${(mission.traces || []).map(trace => `<div class="mission-trace-row"><span class="mission-trace-title" title="${escapeHTML(trace.task_input || trace.trace_id)}">${escapeHTML(trace.task_input || trace.trace_id)}</span><span>${escapeHTML(label(trace.status))}</span><span>${formatNumber(trace.total_spans)} spans</span><span>${formatNumber(trace.total_tokens)} tokens</span><span>${formatCost(trace.total_cost_usd)}</span><button class="mission-trace-open" data-trace-id="${escapeHTML(trace.trace_id)}">Inspect trace <i class="fa-solid fa-arrow-right"></i></button></div>`).join('') || '<p class="mission-muted">No source traces are linked.</p>'}</section></div>`;
+  }
+
+  function renderQuality(mission) {
+    return `<div class="mission-panel"><section class="mission-section"><h3>Mission telemetry quality</h3><div class="mission-kpis"><div class="mission-kpi"><span>Completeness</span><strong>${Math.round(Number(mission.completeness || 0) * 100)}%</strong></div><div class="mission-kpi"><span>Origin</span><strong>${escapeHTML(label(mission.data_origin))}</strong></div><div class="mission-kpi"><span>Errors</span><strong>${formatNumber(mission.error_count)}</strong></div></div><div class="mission-chip-list" style="margin-top:.8rem">${(mission.quality_flags || []).map(flag => `<span class="mission-chip"><i class="fa-solid fa-triangle-exclamation"></i> ${escapeHTML(label(flag))}</span>`).join('') || '<span class="mission-muted">No mission-level quality warnings.</span>'}</div></section><section class="mission-section"><h3>Trace provenance</h3>${(mission.traces || []).map(trace => `<div class="mission-quality-row"><span class="mission-trace-title">${escapeHTML(trace.trace_id)}</span><span>${escapeHTML(label(trace.data_origin))}</span><span>${Math.round(Number(trace.completeness || 0) * 100)}%</span><span>${escapeHTML((trace.quality_flags || []).map(label).join(', ') || 'No flags')}</span><span>${escapeHTML(trace.source || 'unknown')}</span><span></span></div>`).join('') || '<p class="mission-muted">No trace provenance available.</p>'}</section></div>`;
+  }
+
+  function renderDetail() {
+    const mission = state.detail;
+    if (!mission) return;
+    const tabs = [['outcome', 'Outcome'], ['activity', 'Activity'], ['messages', 'Messages'], ['execution', 'Runs & traces'], ['quality', 'Quality']];
+    const content = { outcome: renderOutcome, activity: renderActivity, messages: renderMessages, execution: renderExecution, quality: renderQuality }[state.tab](mission);
+    $('mission-detail').innerHTML = `${renderHero(mission)}<nav class="mission-tabs" aria-label="Mission detail sections">${tabs.map(([key, text]) => `<button type="button" class="mission-tab${state.tab === key ? ' active' : ''}" data-mission-tab="${key}">${text}</button>`).join('')}</nav><div id="mission-panel-content">${content}</div>`;
+    $('mission-detail').querySelectorAll('[data-mission-tab]').forEach(button => button.addEventListener('click', () => {
+      state.tab = button.dataset.missionTab;
+      updateRoute();
+      renderDetail();
+    }));
+    $('mission-detail').querySelectorAll('[data-trace-id]').forEach(button => button.addEventListener('click', () => openTrace(button.dataset.traceId)));
+  }
+
+  async function selectMission(id, scroll) {
+    state.selectedId = id;
+    state.tab = scroll === false ? state.tab : 'outcome';
+    updateRoute();
+    renderMissionList();
+    $('mission-detail').innerHTML = '<div class="mission-state"><i class="fa-solid fa-circle-notch fa-spin"></i><span>Loading mission detail…</span></div>';
+    try {
+      state.detail = await fetchJSON(`/api/missions/${encodeURIComponent(id)}`);
+      renderDetail();
+      if (scroll !== false && innerWidth < 761) $('mission-detail').scrollIntoView({ behavior: 'smooth' });
+    } catch (error) {
+      $('mission-detail').innerHTML = `<div class="mission-state"><i class="fa-solid fa-triangle-exclamation"></i><span>${escapeHTML(error.message)}</span></div>`;
+    }
+  }
+
+  function openTrace(traceId) {
+    if (typeof global.switchView === 'function') global.switchView('traces');
+    if (typeof global.selectTrace === 'function') global.selectTrace(traceId);
+  }
+
+  function debounce(callback, delay) {
+    let timer;
+    return (...args) => { clearTimeout(timer); timer = setTimeout(() => callback(...args), delay); };
+  }
+
+  function bindUI() {
+    const route = new URLSearchParams(global.location?.hash?.replace(/^#/, '') || '');
+    state.selectedId = route.get('mission');
+    if (['outcome', 'activity', 'messages', 'execution', 'quality'].includes(route.get('tab'))) state.tab = route.get('tab');
+    state.filters.q = route.get('q') || '';
+    state.filters.lifecycle = route.get('lifecycle') || '';
+    state.filters.owner = route.get('owner') || '';
+    $('mission-search').value = state.filters.q;
+    $('mission-search')?.addEventListener('input', debounce(event => { state.filters.q = event.target.value.trim(); state.selectedId = null; updateRoute(); loadMissions(true); }, 250));
+    $('mission-lifecycle')?.addEventListener('change', event => { state.filters.lifecycle = event.target.value; state.selectedId = null; updateRoute(); loadMissions(true); });
+    $('mission-owner')?.addEventListener('change', event => { state.filters.owner = event.target.value; state.selectedId = null; updateRoute(); loadMissions(true); });
+    $('mission-refresh')?.addEventListener('click', async () => {
+      const button = $('mission-refresh');
+      button.disabled = true;
+      try { await fetchJSON('/api/missions/refresh', { method: 'POST' }); state.loaded = false; await loadMissions(true); }
+      catch (error) { $('mission-health').innerHTML = `<span class="mission-health-pill bad">${escapeHTML(error.message)}</span>`; }
+      finally { button.disabled = false; }
+    });
+    $('mission-load-more')?.addEventListener('click', () => loadMissions('more'));
+    loadMissions(true);
+  }
+
+  global.loadMissions = loadMissions;
+  global.selectMission = selectMission;
+  if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bindUI);
+    else bindUI();
+  }
+})(typeof window !== 'undefined' ? window : globalThis);

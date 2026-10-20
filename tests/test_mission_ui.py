@@ -1,0 +1,37 @@
+from pathlib import Path
+
+
+STATIC = Path(__file__).parents[1] / "workerxy_monitor" / "server" / "static"
+
+
+def test_mission_view_is_additive_and_mission_first():
+    html = (STATIC / "index.html").read_text()
+
+    assert 'id="view-missions-container"' in html
+    assert 'id="view-traces-container"' in html
+    assert 'id="tab-missions"' in html
+    assert "let currentView = 'missions'" in html
+    assert 'src="/static/mission-view.js"' in html
+    assert 'href="/static/mission-view.css"' in html
+
+
+def test_message_renderer_escapes_payloads_and_supports_structured_messages():
+    script = (STATIC / "mission-view.js").read_text()
+
+    assert "global.WorkerXYMessageRenderer = MessageRenderer" in script
+    assert "JSON.parse(trimmed)" in script
+    assert "value.messages" in script
+    assert "value.tool_calls" in script
+    assert "&lt;" in script and "&gt;" in script
+    assert "javascript:" not in script.lower()
+    assert "rel=\"noopener noreferrer\"" in script
+
+
+def test_mission_detail_keeps_trace_drill_down():
+    script = (STATIC / "mission-view.js").read_text()
+
+    assert "global.switchView('traces')" in script
+    assert "global.selectTrace(traceId)" in script
+    assert "data-trace-id" in script
+    assert "/api/telemetry/health" in script
+    assert "/api/missions/refresh" in script

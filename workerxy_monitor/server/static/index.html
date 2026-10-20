@@ -6,6 +6,7 @@
   <title>WorkerXY Monitor — Agent Tracing & Replay</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  <link rel="stylesheet" href="/static/mission-view.css">
   <script>
     tailwind.config = {
       darkMode: 'class',
@@ -43,7 +44,10 @@
       </div>
       <!-- Navigation Tabs -->
       <div class="flex items-center space-x-1 bg-slate-950 p-1 rounded-lg border border-slate-800 ml-4">
-        <button id="tab-traces" onclick="switchView('traces')" class="px-3 py-1 text-xs font-semibold rounded-md bg-sky-950 text-sky-400 border border-sky-800 flex items-center gap-1.5">
+        <button id="tab-missions" onclick="switchView('missions')" class="px-3 py-1 text-xs font-semibold rounded-md bg-sky-950 text-sky-400 border border-sky-800 flex items-center gap-1.5">
+          <i class="fa-solid fa-compass"></i> Mission Control
+        </button>
+        <button id="tab-traces" onclick="switchView('traces')" class="px-3 py-1 text-xs font-semibold rounded-md text-slate-400 hover:text-slate-200 flex items-center gap-1.5">
           <i class="fa-solid fa-timeline"></i> Traces & Replay
         </button>
         <button id="tab-analytics" onclick="switchView('analytics')" class="px-3 py-1 text-xs font-semibold rounded-md text-slate-400 hover:text-slate-200 flex items-center gap-1.5">
@@ -84,9 +88,60 @@
 
   </header>
 
+  <!-- Mission-first operator view. Trace & Replay remains available unchanged. -->
+  <main id="view-missions-container" class="mission-shell flex-1 overflow-hidden" aria-label="Mission Control">
+    <section class="mission-toolbar">
+      <div>
+        <div class="mission-eyebrow">WorkerXY operations</div>
+        <h2>Mission Control</h2>
+        <p>What the agent is doing, what needs attention, and what it concluded.</p>
+      </div>
+      <div class="mission-health" id="mission-health" aria-live="polite">
+        <span class="mission-health-pill is-loading"><i class="fa-solid fa-circle-notch fa-spin"></i> Checking telemetry</span>
+      </div>
+    </section>
+
+    <section class="mission-filters" aria-label="Mission filters">
+      <label class="mission-search">
+        <i class="fa-solid fa-magnifying-glass"></i>
+        <span class="sr-only">Search missions</span>
+        <input id="mission-search" type="search" placeholder="Search objective, title, or session…" autocomplete="off">
+      </label>
+      <label>
+        <span class="sr-only">Lifecycle</span>
+        <select id="mission-lifecycle"><option value="">All states</option></select>
+      </label>
+      <label>
+        <span class="sr-only">Owner</span>
+        <select id="mission-owner"><option value="">All owners</option></select>
+      </label>
+      <button id="mission-refresh" type="button" class="mission-button"><i class="fa-solid fa-rotate"></i> Refresh</button>
+    </section>
+
+    <section class="mission-workspace">
+      <aside class="mission-inbox" aria-label="Missions">
+        <div class="mission-inbox-heading">
+          <div><strong>Mission inbox</strong><span id="mission-count">—</span></div>
+          <small>Attention first</small>
+        </div>
+        <div id="mission-list" class="mission-list" aria-live="polite">
+          <div class="mission-state"><i class="fa-solid fa-circle-notch fa-spin"></i><span>Loading missions…</span></div>
+        </div>
+        <button id="mission-load-more" class="mission-load-more hidden" type="button">Load more</button>
+      </aside>
+
+      <article id="mission-detail" class="mission-detail" aria-live="polite">
+        <div class="mission-empty">
+          <div class="mission-empty-icon"><i class="fa-solid fa-compass"></i></div>
+          <h3>Select a mission</h3>
+          <p>Choose a mission to see its outcome, activity, messages, execution, and telemetry quality.</p>
+        </div>
+      </article>
+    </section>
+  </main>
 
   <!-- Main Layout -->
-  <div id="view-traces-container" class="flex-1 flex overflow-hidden">
+  <div id="view-traces-container" class="flex-1 flex overflow-hidden hidden">
 
 
     <!-- Left Sidebar: Traces List -->
@@ -749,7 +804,7 @@
     let selectedSpanId = null;
     let replayInterval = null;
     let isPlaying = false;
-    let currentView = 'traces';
+    let currentView = 'missions';
 
     let currentBenchSubTab = 'library';
     let allBenchmarkTasks = [];
@@ -760,14 +815,17 @@
     function switchView(view) {
       currentView = view;
       const tracesCont = document.getElementById('view-traces-container');
+      const missionsCont = document.getElementById('view-missions-container');
       const analyticsCont = document.getElementById('view-analytics-container');
       const benchCont = document.getElementById('view-benchmarks-container');
       const tabTraces = document.getElementById('tab-traces');
+      const tabMissions = document.getElementById('tab-missions');
       const tabAnalytics = document.getElementById('tab-analytics');
       const tabBenchmarks = document.getElementById('tab-benchmarks');
 
       // Hide all
       tracesCont.classList.add('hidden');
+      missionsCont.classList.add('hidden');
       analyticsCont.classList.add('hidden');
       benchCont.classList.add('hidden');
 
@@ -776,10 +834,15 @@
       const activeClass = "px-3 py-1 text-xs font-semibold rounded-md bg-sky-950 text-sky-400 border border-sky-800 flex items-center gap-1.5";
 
       tabTraces.className = inactiveClass;
+      tabMissions.className = inactiveClass;
       tabAnalytics.className = inactiveClass;
       tabBenchmarks.className = inactiveClass;
 
-      if (view === 'analytics') {
+      if (view === 'missions') {
+        missionsCont.classList.remove('hidden');
+        tabMissions.className = activeClass;
+        if (window.loadMissions) window.loadMissions();
+      } else if (view === 'analytics') {
         analyticsCont.classList.remove('hidden');
         tabAnalytics.className = activeClass;
         loadAnalyticsData();
@@ -2380,6 +2443,7 @@ ${(s.fix_commands || []).join('\n')}
     // Auto load on startup
     fetchTraces();
   </script>
+  <script src="/static/mission-view.js"></script>
 
   <!-- Evaluation Model Selection Modal -->
   <div id="eval-modal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center hidden">
