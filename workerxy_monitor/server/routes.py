@@ -447,6 +447,13 @@ async def get_cost_analytics():
     }
 
 
+@router.get("/analytics/mission-risk")
+async def get_mission_risk_analytics(days: int = Query(default=30, ge=1, le=365)):
+    """Mission-risk trends, review performance, recurrence, and telemetry quality."""
+    db = get_trace_db()
+    return await db.mission_risk_analytics(days=days)
+
+
 @router.post("/traces/ingest-event")
 async def ingest_event(payload: Dict[str, Any]):
     """Ingest a live telemetry event / span from an agent runtime or external harness."""

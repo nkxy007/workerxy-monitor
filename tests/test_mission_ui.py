@@ -99,3 +99,24 @@ def test_risk_center_reuses_saved_searches_and_exposes_review_workflow():
     assert "openRiskRuleDialog" in script
     assert "saveDetectionReview" in script
     assert "state.savedSearches.map" in script
+
+
+def test_risk_analytics_adds_trends_quality_and_existing_workflow_drilldowns():
+    script = (STATIC / "risk-analytics.js").read_text()
+    css = (STATIC / "risk-analytics.css").read_text()
+    mission_script = (STATIC / "mission-view.js").read_text()
+    html = (STATIC / "index.html").read_text()
+
+    assert 'id="risk-analytics-title"' in html
+    assert 'id="risk-trend-chart"' in html
+    assert 'id="risk-analytics-rules"' in html
+    assert 'id="risk-evidence-quality"' in html
+    assert 'id="analytics-model-leaderboard"' in html
+    assert 'href="/static/risk-analytics.css"' in html
+    assert 'src="/static/risk-analytics.js"' in html
+    assert "/api/analytics/mission-risk" in script
+    assert "openMissionRiskCenter" in script
+    assert "applyMissionFilters" in script
+    assert "global.openMissionRiskCenter" in mission_script
+    assert "global.applyMissionFilters" in mission_script
+    assert "@media (max-width: 760px)" in css

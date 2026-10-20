@@ -7,6 +7,7 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
   <link rel="stylesheet" href="/static/mission-view.css">
+  <link rel="stylesheet" href="/static/risk-analytics.css">
   <script>
     tailwind.config = {
       darkMode: 'class',
@@ -51,7 +52,7 @@
           <i class="fa-solid fa-timeline"></i> Traces & Playback
         </button>
         <button id="tab-analytics" onclick="switchView('analytics')" class="px-3 py-1 text-xs font-semibold rounded-md text-slate-400 hover:text-slate-200 flex items-center gap-1.5">
-          <i class="fa-solid fa-chart-line"></i> Task Benchmarks & Analytics
+          <i class="fa-solid fa-chart-line"></i> Analytics
         </button>
         <button id="tab-benchmarks" onclick="switchView('benchmarks')" class="px-3 py-1 text-xs font-semibold rounded-md text-slate-400 hover:text-slate-200 flex items-center gap-1.5">
           <i class="fa-solid fa-flask-vial text-indigo-400"></i> Benchmarking & Evaluation
@@ -165,6 +166,7 @@
         <section id="mission-risk-detections-panel" class="risk-center-panel">
           <div class="risk-center-controls">
             <select id="mission-detection-active" aria-label="Detection activity"><option value="true">Active matches</option><option value="">All detections</option><option value="false">Inactive matches</option></select>
+            <select id="mission-detection-rule" aria-label="Detection rule"><option value="">All rules</option></select>
             <select id="mission-detection-status" aria-label="Review status"><option value="">All review states</option><option value="open">Open</option><option value="acknowledged">Acknowledged</option><option value="investigating">Investigating</option><option value="resolved">Resolved</option><option value="dismissed">Dismissed</option></select>
             <select id="mission-detection-severity" aria-label="Rule severity"><option value="">All severities</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select>
           </div>
@@ -466,6 +468,49 @@
 
   <!-- Analytics & Benchmarks View -->
   <div id="view-analytics-container" class="flex-1 flex flex-col p-6 overflow-y-auto bg-slate-950 hidden space-y-6">
+
+    <section class="risk-analytics" aria-labelledby="risk-analytics-title">
+      <header class="risk-analytics-header">
+        <div>
+          <span class="risk-analytics-eyebrow">Phase 6.3 · Mission intelligence</span>
+          <h2 id="risk-analytics-title">Risk, review, and evidence quality</h2>
+          <p>Find recurring unsafe behavior, aging investigations, noisy rules, and evidence gaps across WorkerXY missions.</p>
+        </div>
+        <div class="risk-analytics-actions">
+          <label><span>Time window</span><select id="risk-analytics-window"><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option><option value="180">Last 180 days</option><option value="365">Last year</option></select></label>
+          <button id="risk-analytics-refresh" type="button"><i class="fa-solid fa-rotate"></i> Refresh</button>
+        </div>
+      </header>
+
+      <div id="risk-analytics-status" class="risk-analytics-status" aria-live="polite">Loading mission-risk analytics…</div>
+      <div id="risk-analytics-kpis" class="risk-analytics-kpis"></div>
+
+      <div class="risk-analytics-grid primary">
+        <article class="risk-analytics-panel trend-panel">
+          <div class="risk-panel-heading"><div><span>Detection and closure activity</span><h3>Risk trend</h3></div><div class="risk-chart-legend"><span class="detected">Detected</span><span class="closed">Closed</span><span class="critical">Critical</span></div></div>
+          <div id="risk-trend-chart" class="risk-trend-chart"></div>
+        </article>
+        <article class="risk-analytics-panel aging-panel">
+          <div class="risk-panel-heading"><div><span>Active unresolved detections</span><h3>Review aging</h3></div><button type="button" data-open-risk-inbox="needs-review">Open inbox</button></div>
+          <div id="risk-review-aging" class="risk-review-aging"></div>
+        </article>
+      </div>
+
+      <article class="risk-analytics-panel">
+        <div class="risk-panel-heading"><div><span>Coverage, outcomes, and false-positive pressure</span><h3>Rule effectiveness</h3></div><small>Dismissal rates are indicators, not automatic rule judgments.</small></div>
+        <div class="risk-rule-table-wrap"><table class="risk-rule-table"><thead><tr><th>Rule</th><th>Matches</th><th>Needs review</th><th>Reviewed</th><th>Resolved</th><th>Dismissed</th><th>Oldest open</th><th></th></tr></thead><tbody id="risk-analytics-rules"></tbody></table></div>
+      </article>
+
+      <div class="risk-analytics-grid hotspots">
+        <article class="risk-analytics-panel"><div class="risk-panel-heading"><div><span>Across detected missions</span><h3>Recurring signals</h3></div></div><div id="risk-hot-signals" class="risk-hot-list"></div></article>
+        <article class="risk-analytics-panel"><div class="risk-panel-heading"><div><span>Affected targets</span><h3>Recurring resources</h3></div></div><div id="risk-hot-resources" class="risk-hot-list"></div></article>
+        <article class="risk-analytics-panel"><div class="risk-panel-heading"><div><span>Executed tools</span><h3>Recurring tools</h3></div></div><div id="risk-hot-tools" class="risk-hot-list"></div></article>
+        <article class="risk-analytics-panel quality-panel"><div class="risk-panel-heading"><div><span>Interpretation confidence</span><h3>Evidence quality</h3></div></div><div id="risk-evidence-quality"></div></article>
+      </div>
+      <footer class="risk-analytics-footer"><span id="risk-analytics-generated"></span><button type="button" data-open-risk-inbox="all">View all detections</button></footer>
+    </section>
+
+    <div class="analytics-section-divider"><span>Existing model and task benchmark analytics</span></div>
     
     <!-- Top Section: Serving Model Leaderboard -->
     <div>
@@ -923,6 +968,7 @@
         analyticsCont.classList.remove('hidden');
         tabAnalytics.className = activeClass;
         loadAnalyticsData();
+        if (window.loadMissionRiskAnalytics) window.loadMissionRiskAnalytics();
       } else if (view === 'benchmarks') {
         benchCont.classList.remove('hidden');
         tabBenchmarks.className = activeClass;
@@ -2533,6 +2579,7 @@ ${(s.fix_commands || []).join('\n')}
     fetchTraces();
   </script>
   <script src="/static/mission-view.js"></script>
+  <script src="/static/risk-analytics.js"></script>
 
   <!-- Evaluation Model Selection Modal -->
   <div id="eval-modal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center hidden">

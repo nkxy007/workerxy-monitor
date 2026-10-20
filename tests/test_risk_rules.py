@@ -30,7 +30,7 @@ async def test_risk_rule_migration_uses_indexed_durable_review_tables(tmp_path):
     await db.initialize()
 
     with sqlite3.connect(path) as conn:
-        assert {row[0] for row in conn.execute("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5}
+        assert {row[0] for row in conn.execute("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5, 6}
         detection_plan = " ".join(str(value) for row in conn.execute(
             "EXPLAIN QUERY PLAN SELECT * FROM mission_risk_detections "
             "WHERE active=1 AND status='open' ORDER BY last_detected_at DESC"
@@ -39,8 +39,13 @@ async def test_risk_rule_migration_uses_indexed_durable_review_tables(tmp_path):
             "EXPLAIN QUERY PLAN SELECT * FROM mission_detection_reviews "
             "WHERE detection_id='example' ORDER BY created_at DESC"
         ) for value in row)
+        trend_plan = " ".join(str(value) for row in conn.execute(
+            "EXPLAIN QUERY PLAN SELECT * FROM mission_risk_detections "
+            "WHERE first_detected_at>=0 ORDER BY first_detected_at DESC"
+        ) for value in row)
     assert "idx_mission_risk_detections_inbox" in detection_plan
     assert "idx_mission_detection_reviews_detection" in review_plan
+    assert "idx_mission_risk_detections_first_detected" in trend_plan
 
 
 @pytest.mark.asyncio

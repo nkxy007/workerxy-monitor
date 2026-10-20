@@ -603,6 +603,10 @@ class TraceDB:
                     ON mission_risk_detections(active, status, last_detected_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_mission_risk_detections_mission
                     ON mission_risk_detections(mission_id, last_detected_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_mission_risk_detections_first_detected
+                    ON mission_risk_detections(first_detected_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_mission_risk_detections_rule_first
+                    ON mission_risk_detections(rule_id, first_detected_at DESC);
 
                 CREATE TABLE IF NOT EXISTS mission_detection_reviews (
                     review_id       TEXT PRIMARY KEY,
@@ -615,6 +619,8 @@ class TraceDB:
                 );
                 CREATE INDEX IF NOT EXISTS idx_mission_detection_reviews_detection
                     ON mission_detection_reviews(detection_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_mission_detection_reviews_created
+                    ON mission_detection_reviews(created_at DESC, new_status);
             """)
 
             # Additive migrations preserve the existing trace UI and database.
@@ -658,6 +664,10 @@ class TraceDB:
             await conn.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at, description) VALUES(5, ?, ?)",
                 (now, "Configurable mission risk rules and durable detection reviews"),
+            )
+            await conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations(version, applied_at, description) VALUES(6, ?, ?)",
+                (now, "Indexed mission risk analytics and review quality reporting"),
             )
             await conn.execute("PRAGMA optimize")
             await conn.commit()
@@ -2127,6 +2137,242 @@ class TraceDB:
             )
             await conn.commit()
         return await self.get_mission_risk_detection(detection_id)
+
+    async def mission_risk_analytics(self, *, days: int = 30) -> Dict[str, Any]:
+        """Aggregate Phase 5 facts and Phase 6.2 workflow records without copying either."""
+        await self.initialize()
+        days = max(1, min(int(days), 365))
+        now = time.time()
+        cutoff = now - (days * 86400)
+        if days <= 45:
+            granularity = "day"
+            detection_bucket = "strftime('%Y-%m-%d',d.first_detected_at,'unixepoch')"
+            review_bucket = "strftime('%Y-%m-%d',rv.created_at,'unixepoch')"
+        elif days <= 180:
+            granularity = "week"
+            detection_bucket = "strftime('%Y-W%W',d.first_detected_at,'unixepoch')"
+            review_bucket = "strftime('%Y-W%W',rv.created_at,'unixepoch')"
+        else:
+            granularity = "month"
+            detection_bucket = "strftime('%Y-%m',d.first_detected_at,'unixepoch')"
+            review_bucket = "strftime('%Y-%m',rv.created_at,'unixepoch')"
+
+        async with aiosqlite.connect(self.db_path) as conn:
+            conn.row_factory = aiosqlite.Row
+
+            async with conn.execute(
+                """SELECT COUNT(*) AS total,
+                          SUM(CASE WHEN d.active=1 THEN 1 ELSE 0 END) AS active,
+                          SUM(CASE WHEN d.active=1 AND d.status IN ('open','acknowledged','investigating') THEN 1 ELSE 0 END) AS needs_review,
+                          SUM(CASE WHEN d.active=1 AND d.status='open' THEN 1 ELSE 0 END) AS open,
+                          SUM(CASE WHEN d.active=1 AND d.status='acknowledged' THEN 1 ELSE 0 END) AS acknowledged,
+                          SUM(CASE WHEN d.active=1 AND d.status='investigating' THEN 1 ELSE 0 END) AS investigating,
+                          SUM(CASE WHEN d.status='resolved' THEN 1 ELSE 0 END) AS resolved,
+                          SUM(CASE WHEN d.status='dismissed' THEN 1 ELSE 0 END) AS dismissed,
+                          SUM(CASE WHEN d.active=1 AND r.severity='critical'
+                                   AND d.status IN ('open','acknowledged','investigating') THEN 1 ELSE 0 END) AS critical_open,
+                          SUM(CASE WHEN d.last_reviewed_at IS NOT NULL THEN 1 ELSE 0 END) AS reviewed,
+                          COUNT(DISTINCT d.mission_id) AS affected_missions,
+                          MAX(CASE WHEN d.active=1 AND d.status IN ('open','acknowledged','investigating')
+                                   THEN ?-d.first_detected_at ELSE 0 END) AS oldest_open_seconds
+                   FROM mission_risk_detections d
+                   JOIN mission_risk_rules r ON r.rule_id=d.rule_id
+                   WHERE d.first_detected_at>=?""",
+                (now, cutoff),
+            ) as cursor:
+                summary_row = dict(await cursor.fetchone())
+
+            async with conn.execute(
+                """WITH closed AS (
+                       SELECT detection_id,MIN(created_at) AS closed_at
+                       FROM mission_detection_reviews
+                       WHERE new_status IN ('resolved','dismissed') GROUP BY detection_id
+                   )
+                   SELECT AVG(closed.closed_at-d.first_detected_at) AS avg_close_seconds
+                   FROM mission_risk_detections d JOIN closed ON closed.detection_id=d.detection_id
+                   WHERE d.first_detected_at>=?""",
+                (cutoff,),
+            ) as cursor:
+                avg_close_seconds = (await cursor.fetchone())[0]
+
+            async with conn.execute(
+                f"""SELECT {detection_bucket} AS bucket,COUNT(*) AS detected,
+                            SUM(CASE WHEN r.severity='critical' THEN 1 ELSE 0 END) AS critical,
+                            SUM(CASE WHEN d.active=1 AND d.status IN ('open','acknowledged','investigating') THEN 1 ELSE 0 END) AS needs_review
+                     FROM mission_risk_detections d JOIN mission_risk_rules r ON r.rule_id=d.rule_id
+                     WHERE d.first_detected_at>=? GROUP BY bucket ORDER BY bucket""",
+                (cutoff,),
+            ) as cursor:
+                trend_rows = [dict(row) for row in await cursor.fetchall()]
+            async with conn.execute(
+                f"""SELECT {review_bucket} AS bucket,
+                            COUNT(DISTINCT rv.detection_id) AS reviewed,
+                            COUNT(DISTINCT CASE WHEN rv.new_status='resolved' THEN rv.detection_id END) AS resolved,
+                            COUNT(DISTINCT CASE WHEN rv.new_status='dismissed' THEN rv.detection_id END) AS dismissed
+                     FROM mission_detection_reviews rv WHERE rv.created_at>=?
+                     GROUP BY bucket ORDER BY bucket""",
+                (cutoff,),
+            ) as cursor:
+                review_trends = {row["bucket"]: dict(row) for row in await cursor.fetchall()}
+
+            async with conn.execute(
+                """WITH closed AS (
+                       SELECT detection_id,MIN(created_at) AS closed_at
+                       FROM mission_detection_reviews
+                       WHERE new_status IN ('resolved','dismissed') GROUP BY detection_id
+                   )
+                   SELECT r.rule_id,r.name,r.severity,r.enabled,r.archived,
+                          COUNT(d.detection_id) AS detections,
+                          SUM(CASE WHEN d.active=1 THEN 1 ELSE 0 END) AS active,
+                          SUM(CASE WHEN d.active=1 AND d.status IN ('open','acknowledged','investigating') THEN 1 ELSE 0 END) AS needs_review,
+                          SUM(CASE WHEN d.status='resolved' THEN 1 ELSE 0 END) AS resolved,
+                          SUM(CASE WHEN d.status='dismissed' THEN 1 ELSE 0 END) AS dismissed,
+                          SUM(CASE WHEN d.last_reviewed_at IS NOT NULL THEN 1 ELSE 0 END) AS reviewed,
+                          AVG(CASE WHEN closed.closed_at IS NOT NULL THEN closed.closed_at-d.first_detected_at END) AS avg_close_seconds,
+                          MAX(CASE WHEN d.active=1 AND d.status IN ('open','acknowledged','investigating')
+                                   THEN ?-d.first_detected_at ELSE 0 END) AS oldest_open_seconds
+                   FROM mission_risk_rules r
+                   LEFT JOIN mission_risk_detections d ON d.rule_id=r.rule_id AND d.first_detected_at>=?
+                   LEFT JOIN closed ON closed.detection_id=d.detection_id
+                   GROUP BY r.rule_id
+                   HAVING r.archived=0 OR COUNT(d.detection_id)>0
+                   ORDER BY needs_review DESC,detections DESC,
+                            CASE r.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END""",
+                (now, cutoff),
+            ) as cursor:
+                rule_rows = [dict(row) for row in await cursor.fetchall()]
+
+            async with conn.execute(
+                """SELECT CASE
+                            WHEN ?-first_detected_at<86400 THEN 'under_24h'
+                            WHEN ?-first_detected_at<259200 THEN 'one_to_three_days'
+                            WHEN ?-first_detected_at<604800 THEN 'three_to_seven_days'
+                            ELSE 'over_seven_days' END AS band,COUNT(*) AS count
+                   FROM mission_risk_detections
+                   WHERE active=1 AND status IN ('open','acknowledged','investigating') AND first_detected_at>=?
+                   GROUP BY band""",
+                (now, now, now, cutoff),
+            ) as cursor:
+                aging_rows = {row["band"]: int(row["count"]) for row in await cursor.fetchall()}
+
+            detected_missions = "SELECT DISTINCT mission_id FROM mission_risk_detections WHERE first_detected_at>=?"
+            async with conn.execute(
+                f"""WITH dm AS ({detected_missions})
+                     SELECT s.signal_type AS name,COUNT(*) AS occurrences,COUNT(DISTINCT s.mission_id) AS missions
+                     FROM dm JOIN mission_risk_signals s ON s.mission_id=dm.mission_id
+                     GROUP BY s.signal_type ORDER BY missions DESC,occurrences DESC,name LIMIT 8""",
+                (cutoff,),
+            ) as cursor:
+                recurring_signals = [dict(row) for row in await cursor.fetchall()]
+            async with conn.execute(
+                f"""WITH dm AS ({detected_missions})
+                     SELECT CAST(resource.value AS TEXT) AS name,COUNT(DISTINCT dm.mission_id) AS missions
+                     FROM dm JOIN missions m ON m.mission_id=dm.mission_id,
+                          json_each(m.affected_resources_json) resource
+                     WHERE CAST(resource.value AS TEXT)!=''
+                     GROUP BY name ORDER BY missions DESC,name LIMIT 8""",
+                (cutoff,),
+            ) as cursor:
+                recurring_resources = [dict(row) for row in await cursor.fetchall()]
+            async with conn.execute(
+                f"""WITH dm AS ({detected_missions})
+                     SELECT a.tool_name AS name,COUNT(*) AS occurrences,COUNT(DISTINCT e.mission_id) AS missions
+                     FROM dm JOIN investigation_events e ON e.mission_id=dm.mission_id
+                     JOIN investigation_actions a ON a.event_id=e.event_id
+                     GROUP BY a.tool_name ORDER BY missions DESC,occurrences DESC,name LIMIT 8""",
+                (cutoff,),
+            ) as cursor:
+                recurring_tools = [dict(row) for row in await cursor.fetchall()]
+
+            async with conn.execute(
+                f"""WITH dm AS ({detected_missions})
+                     SELECT COUNT(*) AS missions,AVG(m.completeness) AS avg_completeness,
+                            SUM(CASE WHEN m.completeness<1 THEN 1 ELSE 0 END) AS incomplete,
+                            SUM(CASE WHEN json_array_length(m.quality_flags_json)>0 THEN 1 ELSE 0 END) AS flagged,
+                            SUM(CASE WHEN NOT EXISTS (
+                                SELECT 1 FROM mission_risk_signals s
+                                WHERE s.mission_id=m.mission_id AND s.source_ref IS NOT NULL
+                            ) THEN 1 ELSE 0 END) AS without_source_refs
+                     FROM dm JOIN missions m ON m.mission_id=dm.mission_id""",
+                (cutoff,),
+            ) as cursor:
+                quality_row = dict(await cursor.fetchone())
+            async with conn.execute(
+                f"""WITH dm AS ({detected_missions})
+                     SELECT CAST(flag.value AS TEXT) AS name,COUNT(DISTINCT m.mission_id) AS missions
+                     FROM dm JOIN missions m ON m.mission_id=dm.mission_id,
+                          json_each(m.quality_flags_json) flag
+                     WHERE CAST(flag.value AS TEXT)!=''
+                     GROUP BY name ORDER BY missions DESC,name LIMIT 8""",
+                (cutoff,),
+            ) as cursor:
+                quality_flags = [dict(row) for row in await cursor.fetchall()]
+
+        summary = {key: int(value or 0) for key, value in summary_row.items() if key != "oldest_open_seconds"}
+        summary["oldest_open_seconds"] = float(summary_row.get("oldest_open_seconds") or 0)
+        summary["avg_close_seconds"] = float(avg_close_seconds or 0)
+        summary["review_coverage"] = round(summary["reviewed"] / summary["total"], 4) if summary["total"] else 0.0
+        summary["resolution_rate"] = round(summary["resolved"] / summary["total"], 4) if summary["total"] else 0.0
+
+        trends = []
+        for row in trend_rows:
+            reviews = review_trends.pop(row["bucket"], {})
+            trends.append({
+                "bucket": row["bucket"], "detected": int(row["detected"] or 0),
+                "critical": int(row["critical"] or 0), "needs_review": int(row["needs_review"] or 0),
+                "reviewed": int(reviews.get("reviewed") or 0), "resolved": int(reviews.get("resolved") or 0),
+                "dismissed": int(reviews.get("dismissed") or 0),
+            })
+        for bucket, reviews in review_trends.items():
+            trends.append({"bucket": bucket, "detected": 0, "critical": 0, "needs_review": 0,
+                           "reviewed": int(reviews.get("reviewed") or 0),
+                           "resolved": int(reviews.get("resolved") or 0),
+                           "dismissed": int(reviews.get("dismissed") or 0)})
+        trends.sort(key=lambda item: item["bucket"])
+
+        rules = []
+        for row in rule_rows:
+            total = int(row.get("detections") or 0)
+            dismissed = int(row.get("dismissed") or 0)
+            resolved = int(row.get("resolved") or 0)
+            reviewed = int(row.get("reviewed") or 0)
+            rules.append({
+                **{key: row[key] for key in ("rule_id", "name", "severity")},
+                "enabled": bool(row.get("enabled")), "archived": bool(row.get("archived")),
+                "detections": total, "active": int(row.get("active") or 0),
+                "needs_review": int(row.get("needs_review") or 0), "resolved": resolved,
+                "dismissed": dismissed, "reviewed": reviewed,
+                "review_coverage": round(reviewed / total, 4) if total else 0.0,
+                "resolution_rate": round(resolved / total, 4) if total else 0.0,
+                "dismissal_rate": round(dismissed / total, 4) if total else 0.0,
+                "avg_close_seconds": float(row.get("avg_close_seconds") or 0),
+                "oldest_open_seconds": float(row.get("oldest_open_seconds") or 0),
+                "noisy": bool(total >= 3 and dismissed / total >= .5),
+            })
+
+        mission_count = int(quality_row.get("missions") or 0)
+        quality = {
+            "missions": mission_count,
+            "avg_completeness": round(float(quality_row.get("avg_completeness") or 0), 4),
+            "incomplete": int(quality_row.get("incomplete") or 0),
+            "flagged": int(quality_row.get("flagged") or 0),
+            "without_source_refs": int(quality_row.get("without_source_refs") or 0),
+            "source_reference_coverage": round(
+                (mission_count - int(quality_row.get("without_source_refs") or 0)) / mission_count, 4
+            ) if mission_count else 0.0,
+            "flags": quality_flags,
+        }
+        return {
+            "generated_at": now, "window_days": days, "granularity": granularity,
+            "summary": summary, "trends": trends,
+            "review_aging": [
+                {"band": band, "count": aging_rows.get(band, 0)} for band in
+                ("under_24h", "one_to_three_days", "three_to_seven_days", "over_seven_days")
+            ],
+            "rules": rules,
+            "recurring": {"signals": recurring_signals, "resources": recurring_resources, "tools": recurring_tools},
+            "quality": quality,
+        }
 
     async def get_mission(self, mission_id: str) -> Optional[Mission]:
         await self.ensure_mission_projection()

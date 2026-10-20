@@ -2,7 +2,7 @@
   'use strict';
 
   const emptyFilters = () => ({ q: '', lifecycle: '', owner: '', risk: '', signal: '', approval: '', policy: '', verification: '', tool: '', resource: '', started_after: '', started_before: '' });
-  const state = { items: [], selectedId: null, detail: null, timeline: null, forensics: null, selectedEventId: null, offset: 0, hasMore: false, loading: false, pendingReload: false, loaded: false, tab: 'outcome', filters: emptyFilters(), savedSearches: [], activeSearchId: '', saveMode: 'create', riskRules: [], detections: [], riskTab: 'detections', eventFilters: { type: '', lane: '', status: '' } };
+  const state = { items: [], selectedId: null, detail: null, timeline: null, forensics: null, selectedEventId: null, offset: 0, hasMore: false, loading: false, pendingReload: false, loaded: false, tab: 'outcome', filters: emptyFilters(), savedSearches: [], activeSearchId: '', saveMode: 'create', riskRules: [], detections: [], riskTab: 'detections', riskRuleId: '', eventFilters: { type: '', lane: '', status: '' } };
   const LIMIT = 50;
 
   function escapeHTML(value) {
@@ -370,12 +370,13 @@
 
   function renderRiskRules() {
     const container = $('mission-risk-rule-list');
-    if (!state.riskRules.length) {
+    const visibleRules = state.riskRules.filter(rule => !rule.archived);
+    if (!visibleRules.length) {
       container.innerHTML = '<div class="mission-state"><i class="fa-solid fa-shield"></i><span>No rules yet. Create one from an existing saved investigation.</span></div>';
       renderRiskSummary();
       return;
     }
-    container.innerHTML = state.riskRules.map(rule => `<article class="risk-rule-card" data-rule-id="${escapeHTML(rule.rule_id)}">
+    container.innerHTML = visibleRules.map(rule => `<article class="risk-rule-card" data-rule-id="${escapeHTML(rule.rule_id)}">
       <header><div><span class="mission-risk ${escapeHTML(rule.severity)}">${escapeHTML(label(rule.severity))}</span><h4>${escapeHTML(rule.name)}</h4></div><span class="rule-state ${rule.enabled ? 'enabled' : ''}">${rule.enabled ? 'Enabled' : 'Paused'}</span></header>
       <p>${escapeHTML(rule.description || 'No description.')}</p>
       <div class="risk-detection-rule"><strong>${escapeHTML(rule.search_name)}</strong><span>Saved investigation criteria</span></div>
@@ -393,13 +394,40 @@
     if (active) params.set('active', active);
     if ($('mission-detection-status').value) params.set('status', $('mission-detection-status').value);
     if ($('mission-detection-severity').value) params.set('severity', $('mission-detection-severity').value);
+    if (state.riskRuleId) params.set('rule_id', state.riskRuleId);
     const [rules, detections] = await Promise.all([
-      fetchJSON('/api/risk-rules'), fetchJSON(`/api/risk-detections?${params}`)
+      fetchJSON('/api/risk-rules?include_archived=true'), fetchJSON(`/api/risk-detections?${params}`)
     ]);
     state.riskRules = rules.items || [];
     state.detections = detections.items || [];
+    $('mission-detection-rule').innerHTML = '<option value="">All rules</option>' + state.riskRules.map(rule => `<option value="${escapeHTML(rule.rule_id)}">${escapeHTML(rule.name)}${rule.archived ? ' · archived' : ''}</option>`).join('');
+    if (state.riskRuleId && !state.riskRules.some(rule => rule.rule_id === state.riskRuleId)) state.riskRuleId = '';
+    $('mission-detection-rule').value = state.riskRuleId;
     renderRiskRules();
     renderDetections();
+  }
+
+  function openRiskCenter(options) {
+    const filters = options || {};
+    state.riskRuleId = filters.ruleId || '';
+    if (filters.active !== undefined) $('mission-detection-active').value = filters.active === '' ? '' : String(filters.active);
+    if (filters.status !== undefined) $('mission-detection-status').value = filters.status || '';
+    if (filters.severity !== undefined) $('mission-detection-severity').value = filters.severity || '';
+    setRiskTab('detections');
+    if (typeof global.switchView === 'function') global.switchView('missions');
+    $('mission-risk-dialog').showModal();
+    return loadRiskCenter();
+  }
+
+  async function applyMissionFilters(filters) {
+    state.activeSearchId = '';
+    state.filters = { ...emptyFilters(), ...(filters || {}) };
+    state.selectedId = null;
+    syncFilterControls();
+    renderSavedSearches();
+    updateRoute();
+    if (typeof global.switchView === 'function') global.switchView('missions');
+    await loadMissions(true);
   }
 
   async function evaluateRiskRules() {
@@ -697,14 +725,12 @@
     $('mission-save-search-close')?.addEventListener('click', () => $('mission-save-search-dialog').close());
     $('mission-save-search-cancel')?.addEventListener('click', () => $('mission-save-search-dialog').close());
     $('mission-save-search-form')?.addEventListener('submit', event => submitSavedSearch(event).catch(error => { $('mission-saved-search-criteria').innerHTML = `<span>${escapeHTML(error.message)}</span>`; }));
-    $('mission-risk-center')?.addEventListener('click', () => {
-      $('mission-risk-dialog').showModal();
-      loadRiskCenter().catch(error => { $('mission-detection-list').innerHTML = `<div class="mission-state">${escapeHTML(error.message)}</div>`; });
-    });
+    $('mission-risk-center')?.addEventListener('click', () => openRiskCenter().catch(error => { $('mission-detection-list').innerHTML = `<div class="mission-state">${escapeHTML(error.message)}</div>`; }));
     $('mission-risk-close')?.addEventListener('click', () => $('mission-risk-dialog').close());
     $('mission-risk-detections-tab')?.addEventListener('click', () => setRiskTab('detections'));
     $('mission-risk-rules-tab')?.addEventListener('click', () => setRiskTab('rules'));
     ['mission-detection-active', 'mission-detection-status', 'mission-detection-severity'].forEach(id => $(id)?.addEventListener('change', () => loadRiskCenter().catch(error => { $('mission-detection-list').innerHTML = `<div class="mission-state">${escapeHTML(error.message)}</div>`; })));
+    $('mission-detection-rule')?.addEventListener('change', event => { state.riskRuleId = event.target.value; loadRiskCenter().catch(error => { $('mission-detection-list').innerHTML = `<div class="mission-state">${escapeHTML(error.message)}</div>`; }); });
     $('mission-risk-evaluate')?.addEventListener('click', () => evaluateRiskRules().catch(error => { $('mission-detection-list').innerHTML = `<div class="mission-state">${escapeHTML(error.message)}</div>`; }));
     $('mission-risk-rule-add')?.addEventListener('click', () => openRiskRuleDialog());
     $('mission-risk-rule-close')?.addEventListener('click', () => $('mission-risk-rule-dialog').close());
@@ -725,6 +751,8 @@
   global.loadMissions = loadMissions;
   global.selectMission = selectMission;
   global.openMissionEvent = openMissionEvent;
+  global.openMissionRiskCenter = openRiskCenter;
+  global.applyMissionFilters = applyMissionFilters;
   if (typeof document !== 'undefined') {
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bindUI);
     else bindUI();

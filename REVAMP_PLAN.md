@@ -12,7 +12,7 @@ Last updated: 2026-10-20
 | Phase 3 — Mission-first UI shell | Complete | Mission Control is now the default view, with attention-first inbox, health and quality signals, filtering, pagination, responsive mission detail, outcome/activity/message/execution/quality sections, shareable selection/filter state, and trace drill-down. The existing Trace & Replay view remains intact. |
 | Phase 4 — Investigation timeline and execution drill-down | Complete | Durable normalized events, action/evidence projections, semantic tool cards, filters, narrative timeline, parallel lanes, derived critical path, partial-data warnings, execution playback, and bidirectional mission/span drill-down. |
 | Phase 5 — Evidence, change, and state visibility | Complete | Durable findings, artifacts, changes, explainable risk signals, authorization/policy/verification chains, snapshot-backed state diffs, explicit unavailable-state handling, Evidence/Changes views, and forensic mission search. |
-| Phase 6 — Quality, analytics, and automated detection | In progress | Phase 6.1 and 6.2 complete: durable saved investigations, configurable rules that reuse those criteria, automated mission detections, and persistent operator review history. Next: 6.3 trend analytics and quality reporting. |
+| Phase 6 — Quality, analytics, and automated detection | Complete | Saved investigations, configurable rules, durable detection review, mission-risk trends, review aging, rule effectiveness, recurrence analysis, evidence-quality reporting, and workflow drill-downs. |
 | Phase 7 | Not started | Live operation and hardening. |
 
 ### Phase 1–5 API contract
@@ -25,7 +25,8 @@ Last updated: 2026-10-20
 - `POST /api/missions/refresh` — explicit rebuild of derived mission/run/investigation/forensic projections without changing source telemetry.
 - `GET/POST /api/mission-searches` and `PUT/DELETE /api/mission-searches/{search_id}` — durable built-in and operator-defined mission investigations.
 - `GET/POST /api/risk-rules`, `PUT/DELETE /api/risk-rules/{rule_id}`, and `POST /api/risk-rules/evaluate` — configurable detection rules backed by Phase 6.1 saved investigations.
-- `GET /api/risk-detections` and `GET/POST /api/risk-detections/{detection_id}[/reviews]` — active/historical detections and append-only operator review decisions.
+- `GET /api/risk-detections`, `GET /api/risk-detections/{detection_id}`, and `POST /api/risk-detections/{detection_id}/reviews` — active/historical detections and append-only operator review decisions.
+- `GET /api/analytics/mission-risk?days={1..365}` — time-bucketed detection/review trends, backlog aging, rule effectiveness, recurring signals/resources/tools, and evidence-quality coverage.
 - Existing trace, evaluation, analytics, benchmark, CLI, and static UI contracts are unchanged.
 
 Mission projections are derived and rebuildable. Source traces and spans remain authoritative. Trace status is never rewritten merely because a run is stale; staleness is exposed as a quality flag and mission lifecycle instead.
@@ -99,6 +100,18 @@ Phase 5 verification covers additive migration v3, deterministic forensic projec
 - Referenced saved investigations are also protected from edits, and a rule cannot switch investigations after its first detection. This prevents historical reviews from silently acquiring different criteria.
 
 Phase 6.2 verification covers additive migration v5, indexed inbox/review paths, saved-investigation reuse, API validation, automated evaluation, active/inactive transitions, review persistence across projection rebuilds, immutable historical criteria, rule archival, UI contracts, and desktop/mobile browser acceptance against a disposable database copy. The full suite passes with `70 passed`; the live telemetry store was not modified.
+
+### Phase 6.3 delivered — mission-risk and quality analytics
+
+- Additive migration v6 adds query indexes for detection time windows, per-rule history, and review outcomes. Analytics are computed from Phase 5 forensic facts and Phase 6.2 workflow records; no parallel signal, rule, or review store was introduced.
+- A bounded 7/30/90/180/365-day analytics endpoint reports detection and closure trends, active review backlog, critical exposure, affected missions, review coverage, average closure time, and oldest-open age.
+- Detection trend cohorts use `first_detected_at`; repeated rule evaluation updates activity without inflating the count of newly detected risks.
+- Rule effectiveness exposes match volume, active backlog, review coverage, resolution and dismissal rates, closure time, and a deliberately advisory noisy-rule indicator when repeated dismissals warrant human inspection.
+- Recurrence views aggregate existing forensic signal types, affected resources, and executed tools across detected missions. Evidence quality separates incomplete or flagged telemetry and missing source references from genuinely safe behavior.
+- The existing Analytics page now leads with mission-risk intelligence while retaining model-performance and task-prompt benchmark sections unchanged below it.
+- Rule rows drill into the existing Phase 6.2 detection inbox, including archived-rule history. Signal, resource, and tool hotspots drill into the existing Mission Control filters.
+
+Phase 6.3 verification covers migration v6 and query-plan index use, time-window validation, trend/review aggregation, aging bands, rule-noise indicators, recurrence, telemetry quality, workflow drill-down contracts, and the existing analytics surface. The full suite passes with `72 passed`. Desktop acceptance at 1600×1000 and mobile acceptance at 390×844 completed without API failures, script errors, or document/panel overflow; all browser work used a disposable seeded database and did not modify the live telemetry store.
 
 Phase 6.1 verification covers migration and index use, preset seeding, durable CRUD, built-in protection, filter validation, resource/date filtering, URL preservation, and browser create/update/delete flows. The full suite passes with `67 passed`. A disposable copy of current telemetry migrated with database integrity intact; all nine presets and a custom saved investigation persisted after reopening the database. Desktop and 390×844 mobile browser checks completed without API failures, script errors, or document-level overflow.
 
