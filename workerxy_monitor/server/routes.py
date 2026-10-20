@@ -1,5 +1,5 @@
 """
-WorkerXY Monitor — FastAPI Telemetry & Replay API Routes
+WorkerXY Monitor — FastAPI Telemetry & Execution Playback API Routes
 """
 from __future__ import annotations
 
@@ -117,11 +117,31 @@ async def get_mission(mission_id: str):
 
 @router.post("/missions/refresh")
 async def refresh_missions():
-    """Rebuild derived mission/run projections; source telemetry is untouched."""
+    """Rebuild derived mission, run, and investigation projections."""
     db = get_trace_db()
     await db.initialize()
     projection = await db.refresh_mission_projection()
-    return {"status": "completed", **projection}
+    investigation = await db.refresh_investigation_projection()
+    return {"status": "completed", **projection, **investigation}
+
+
+@router.get("/missions/{mission_id}/timeline")
+async def get_mission_timeline(
+    mission_id: str,
+    event_type: Optional[str] = Query(default=None),
+    status: Optional[str] = Query(default=None),
+    lane: Optional[str] = Query(default=None),
+    limit: int = Query(default=1000, ge=1, le=5000),
+):
+    """Return the normalized investigation story with actions and evidence."""
+    db = get_trace_db()
+    await db.initialize()
+    timeline = await db.get_investigation_timeline(
+        mission_id, event_type=event_type, status=status, lane=lane, limit=limit
+    )
+    if timeline is None:
+        raise HTTPException(status_code=404, detail=f"Mission '{mission_id}' not found.")
+    return timeline.model_dump(mode="json")
 
 
 @router.get("/traces", response_model=List[Trace])

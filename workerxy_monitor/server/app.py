@@ -19,7 +19,7 @@ def create_app() -> FastAPI:
 
     app = FastAPI(
         title="WorkerXY Monitor Server",
-        description="Enterprise Agent Tracing, Time-Travel Replay, Observability, and LLM Evaluation Server",
+        description="Enterprise Agent Tracing, Execution Playback, Observability, and LLM Evaluation Server",
         version="0.1.0",
     )
 

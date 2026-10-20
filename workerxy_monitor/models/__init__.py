@@ -10,6 +10,12 @@ from workerxy_monitor.models.schema import (
     EvaluationScore,
 )
 from workerxy_monitor.models.mission import Mission, MissionRun
+from workerxy_monitor.models.investigation import (
+    InvestigationAction,
+    InvestigationEvidence,
+    InvestigationEvent,
+    InvestigationTimeline,
+)
 
 __all__ = [
     "SpanKind",
@@ -20,4 +26,8 @@ __all__ = [
     "EvaluationScore",
     "Mission",
     "MissionRun",
+    "InvestigationAction",
+    "InvestigationEvidence",
+    "InvestigationEvent",
+    "InvestigationTimeline",
 ]

@@ -10,15 +10,17 @@ Last updated: 2026-10-20
 | Phase 1 — Telemetry correctness and provenance | Complete | Additive schema migration, native/imported/derived provenance, source references, completeness scores, quality flags, stale-run detection, non-destructive anomaly quarantine, ingest lineage, source health, idempotent imports, and absolute imported token aggregates. |
 | Phase 2 — Mission projection and operational summary | Complete | Durable mission/run projection tables, session-based grouping, attention lifecycle, current step, active agents, resource/severity/verification derivation, totals, facets, pagination, filtering, and detail contracts. |
 | Phase 3 — Mission-first UI shell | Complete | Mission Control is now the default view, with attention-first inbox, health and quality signals, filtering, pagination, responsive mission detail, outcome/activity/message/execution/quality sections, shareable selection/filter state, and trace drill-down. The existing Trace & Replay view remains intact. |
-| Phase 4 — Investigation timeline and execution drill-down | Next | Safe structured message rendering was brought forward as a Phase 3 foundation. Next is normalized event persistence and a true investigation timeline with evidence/actions and span-level drill-down. |
-| Phases 5–7 | Not started | Evidence/change visibility, analytics, live operation, and hardening. |
+| Phase 4 — Investigation timeline and execution drill-down | Complete | Durable normalized events, action/evidence projections, semantic tool cards, filters, narrative timeline, parallel lanes, derived critical path, partial-data warnings, execution playback, and bidirectional mission/span drill-down. |
+| Phase 5 — Evidence, change, and state visibility | Next | Promote findings and artifacts into durable first-class records, add before/after state and configuration deltas, and show approval, rollback, and verification chains for mutations. |
+| Phases 6–7 | Not started | Quality/analytics integration, live operation, and hardening. |
 
-### Phase 1–2 API contract
+### Phase 1–4 API contract
 
 - `GET /api/telemetry/health` — provenance, completeness, stale/incomplete counts, orphan spans, and ingest-source status.
 - `GET /api/missions` — attention-sorted, filterable, paginated mission summaries and facets.
 - `GET /api/missions/{mission_id}` — mission detail with ordered run projections and trace references.
-- `POST /api/missions/refresh` — explicit rebuild of derived mission/run projections without changing source telemetry.
+- `GET /api/missions/{mission_id}/timeline` — normalized, filterable investigation events with linked actions and evidence.
+- `POST /api/missions/refresh` — explicit rebuild of derived mission/run/investigation projections without changing source telemetry.
 - Existing trace, evaluation, analytics, benchmark, CLI, and static UI contracts are unchanged.
 
 Mission projections are derived and rebuildable. Source traces and spans remain authoritative. Trace status is never rewritten merely because a run is stale; staleness is exposed as a quality flag and mission lifecycle instead.
@@ -45,6 +47,17 @@ The standalone monitor currently declares `local_offline` access mode and report
 - The new UI lives in isolated `mission-view.js` and `mission-view.css` modules, reducing risk to the existing monolithic interface.
 
 Phase 3 verification uses focused backend/UI contract tests, a direct JavaScript injection-safety check, and browser checks against a disposable copy of the current telemetry database. The desktop view was reviewed at 1600×1000; the responsive view was checked at 390×844 with no document-level horizontal overflow.
+
+### Phase 4 delivered
+
+- Additive `investigation_events`, `investigation_actions`, and `investigation_evidence` projections retain trace/span source identities and provenance; source telemetry is never rewritten.
+- Span semantics normalize planning, stages, subagents/parallel work, memory, approvals, clarifications, waits/resumes, routing, retries, tools, reasoning, lifecycle, and errors. Event names and metadata are used as a best-effort adapter because WorkerXY's trace listener does not yet persist every native event-bus type.
+- Tool activity exposes bounded intent/result summaries, normalized target, read/write/unknown mutation classification, approval, verification, and rollback status. Tool and agent outputs become linked evidence with confidence and source references.
+- The Investigation tab provides activity/status/agent-lane filtering, narrative event cards, semantic payload drill-down, parallel-lane execution playback, and a derived longest-chain critical path.
+- Timeline-to-span and span-to-timeline controls preserve exact context across Mission Control and the existing trace inspector.
+- Partial/inferred stories are labeled, and execution playback is explicitly distinguished from state replay. True state replay remains Phase 5 work and will only be enabled where snapshots exist.
+
+Phase 4 verification covers deterministic rebuilds, normalized tool actions, evidence provenance, parallel detection, critical-path derivation, API filters and missing missions, concurrent first-load migration, UI contracts, and existing mission/ingestion behavior. The full suite passes with `57 passed`. Browser acceptance is performed against a disposable database copy so the operator's telemetry store is not modified.
 
 ## Product goal
 

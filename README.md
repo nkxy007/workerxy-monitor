@@ -1,11 +1,11 @@
 # WorkerXY Monitor (`workerxy_monitor`)
 
-> Enterprise Agent Tracing, Time-Travel Replay, Observability, and LLM-as-a-Judge Evaluation Tool for WorkerXY and Infrastructure/Network Agent Harnesses.
+> Enterprise Agent Tracing, Execution Playback, Observability, and LLM-as-a-Judge Evaluation Tool for WorkerXY and Infrastructure/Network Agent Harnesses.
 
 ## Features
 - **LangSmith-Grade Hierarchical Tracing**: Capture real task trace trees, spans, token metrics, costs, and latencies across agents, subagents, and MCP tools.
 - **Unified DB Extraction**: Ingest and normalize historical data from WorkerXY native stores (`accuracy_reviews.db`, `efficiency.db`, `router_history.db`, session JSONs, CSV tool logs).
-- **Time-Travel Trajectory Replay**: Step-by-step trace replay with state deltas and unified configuration diff inspection.
+- **Execution Playback**: Step-by-step trace and span playback, explicitly distinguished from reconstructed state replay.
 - **Intelligent LLM-as-a-Judge Evaluator**: Automated scoring using top LLMs evaluating Root Cause Accuracy, Tool Selection Precision, Safety/Policy Compliance, Reasoning Depth, and Efficiency.
 - **Multi-Harness Support**: Instrument any network or infrastructure automation agent runtime.
 

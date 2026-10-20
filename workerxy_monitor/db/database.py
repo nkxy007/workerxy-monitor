@@ -4,6 +4,7 @@ Async SQLite wrapper managing persistent traces, spans, and evaluation scores.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -20,6 +21,12 @@ from workerxy_monitor.models.schema import (
     Trace,
 )
 from workerxy_monitor.models.mission import Mission, MissionRun
+from workerxy_monitor.models.investigation import (
+    InvestigationAction,
+    InvestigationEvidence,
+    InvestigationEvent,
+    InvestigationTimeline,
+)
 
 logger = logging.getLogger("workerxy_monitor.db")
 
@@ -53,6 +60,89 @@ def _safe_json_loads_dict(val: Optional[str]) -> Dict[str, Any]:
         return {"raw": val}
 
 
+def _payload_summary(value: Any, limit: int = 420) -> str:
+    """Produce a bounded, readable summary without changing the source payload."""
+    value = _safe_json_loads(value, value) if isinstance(value, str) else value
+    if value is None:
+        return ""
+    if isinstance(value, dict):
+        for key in ("summary", "message", "content", "result", "output", "error", "command", "query"):
+            if key in value and value[key] not in (None, ""):
+                return _payload_summary(value[key], limit)
+    if isinstance(value, list):
+        text = "; ".join(filter(None, (_payload_summary(item, 140) for item in value[:4])))
+    elif isinstance(value, str):
+        text = value
+    else:
+        try:
+            text = json.dumps(value, default=str, ensure_ascii=False)
+        except (TypeError, ValueError):
+            text = str(value)
+    text = " ".join(text.split())
+    return text if len(text) <= limit else f"{text[:limit - 1]}…"
+
+
+def _event_semantics(span: Dict[str, Any]) -> tuple[str, str]:
+    name = str(span.get("name") or "").lower()
+    kind = str(span.get("kind") or "agent").lower()
+    metadata = _safe_json_loads_dict(span.get("metadata_json"))
+    text = " ".join((name, kind, str(metadata.get("event_type") or ""))).lower()
+    rules = (
+        (("approval", "authorize"), "approval", "decision"),
+        (("clarif", "user_input", "needs_input"), "clarification", "decision"),
+        (("resume", "continued"), "resume", "coordination"),
+        (("wait", "pause", "paused"), "wait", "coordination"),
+        (("retry", "backoff", "attempt"), "retry", "coordination"),
+        (("memory_write", "remember", "store_memory"), "memory_write", "evidence"),
+        (("memory", "recall", "context_read"), "memory_read", "evidence"),
+        (("plan", "planning"), "planning", "decision"),
+        (("route", "routing", "handoff"), "routing", "decision"),
+        (("stage", "phase"), "stage", "lifecycle"),
+        (("spawn", "delegate", "subagent", "parallel"), "subagent", "coordination"),
+    )
+    for terms, event_type, category in rules:
+        if any(term in text for term in terms):
+            return event_type, category
+    if span.get("status") == "error":
+        return "error", "error"
+    if kind == "tool":
+        return "tool", "execution"
+    if kind == "llm":
+        return "reasoning", "decision"
+    if kind == "loop":
+        return "retry", "coordination"
+    if kind == "routing":
+        return "routing", "decision"
+    if kind == "parallel":
+        return "subagent", "coordination"
+    return "agent", "execution"
+
+
+def _resource_from(metadata: Dict[str, Any], payload: Any = None) -> Optional[str]:
+    parsed = _safe_json_loads(payload, payload) if isinstance(payload, str) else payload
+    candidates = [metadata, parsed if isinstance(parsed, dict) else {}]
+    for item in candidates:
+        for key in ("device", "device_name", "hostname", "host", "target", "resource", "service", "url"):
+            value = item.get(key)
+            if isinstance(value, (str, int, float)) and str(value).strip():
+                return str(value).strip()[:240]
+    return None
+
+
+def _mutation_kind(name: str, payload: Any) -> str:
+    text = f"{name} {_payload_summary(payload, 600)}".lower()
+    internal_coordination = ("todo", "task_list", "scratchpad", "write_memory", "store_memory")
+    if any(term in name.lower() for term in internal_coordination):
+        return "unknown"
+    mutating = ("configure", "apply", "update", "delete", "create", "restart", "write", "set ", "rollback", "remediate")
+    read_only = ("show", "get", "list", "read", "search", "query", "check", "verify", "ping", "inspect", "diagnos")
+    if any(term in text for term in mutating):
+        return "write"
+    if any(term in text for term in read_only):
+        return "read"
+    return "unknown"
+
+
 def resolve_default_db_path() -> Path:
     if _DEFAULT_NET_DEEPAGENT_DB.exists() and _DEFAULT_NET_DEEPAGENT_DB.stat().st_size > 0:
         return _DEFAULT_NET_DEEPAGENT_DB
@@ -68,9 +158,22 @@ class TraceDB:
 
     def __init__(self, db_path: Optional[Path | str] = None) -> None:
         self.db_path = Path(db_path) if db_path else resolve_default_db_path()
+        self._initialize_lock = asyncio.Lock()
+        self._initialized = False
+        self._fresh_investigation_missions: set[str] = set()
 
 
     async def initialize(self) -> None:
+        """Initialize this store once, even when startup API requests arrive together."""
+        if self._initialized:
+            return
+        async with self._initialize_lock:
+            if self._initialized:
+                return
+            await self._initialize_schema()
+            self._initialized = True
+
+    async def _initialize_schema(self) -> None:
         """Create and migrate the database without replacing existing records."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         async with aiosqlite.connect(self.db_path) as conn:
@@ -241,6 +344,75 @@ class TraceDB:
                 INSERT OR IGNORE INTO projection_state(name, dirty)
                     VALUES ('missions', 1);
 
+                CREATE TABLE IF NOT EXISTS investigation_events (
+                    event_id          TEXT PRIMARY KEY,
+                    mission_id        TEXT NOT NULL,
+                    run_id            TEXT,
+                    trace_id          TEXT,
+                    span_id           TEXT,
+                    parent_event_id   TEXT,
+                    event_type        TEXT NOT NULL,
+                    category          TEXT NOT NULL,
+                    actor             TEXT,
+                    title             TEXT NOT NULL,
+                    summary           TEXT NOT NULL DEFAULT '',
+                    status            TEXT NOT NULL DEFAULT 'unknown',
+                    occurred_at       REAL NOT NULL,
+                    ended_at          REAL,
+                    duration_seconds  REAL,
+                    sequence          INTEGER NOT NULL DEFAULT 0,
+                    lane              TEXT NOT NULL DEFAULT 'mission',
+                    parallel_group    TEXT,
+                    resource          TEXT,
+                    is_mutating       INTEGER,
+                    confidence        REAL NOT NULL DEFAULT 0.7,
+                    data_origin       TEXT NOT NULL DEFAULT 'derived',
+                    completeness      REAL NOT NULL DEFAULT 1.0,
+                    quality_flags_json TEXT NOT NULL DEFAULT '[]',
+                    input_payload     TEXT,
+                    output_payload    TEXT,
+                    metadata_json     TEXT NOT NULL DEFAULT '{}',
+                    FOREIGN KEY(mission_id) REFERENCES missions(mission_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_investigation_events_mission_time
+                    ON investigation_events(mission_id, occurred_at, sequence);
+                CREATE INDEX IF NOT EXISTS idx_investigation_events_trace_span
+                    ON investigation_events(trace_id, span_id);
+
+                CREATE TABLE IF NOT EXISTS investigation_actions (
+                    action_id          TEXT PRIMARY KEY,
+                    event_id           TEXT NOT NULL UNIQUE,
+                    tool_name          TEXT NOT NULL,
+                    intent             TEXT NOT NULL,
+                    target             TEXT,
+                    mutation_kind      TEXT NOT NULL DEFAULT 'unknown',
+                    approval_status    TEXT NOT NULL DEFAULT 'unknown',
+                    result_summary     TEXT,
+                    rollback_status    TEXT NOT NULL DEFAULT 'unknown',
+                    verification_status TEXT NOT NULL DEFAULT 'unknown',
+                    status             TEXT NOT NULL DEFAULT 'unknown',
+                    FOREIGN KEY(event_id) REFERENCES investigation_events(event_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS investigation_evidence (
+                    evidence_id TEXT PRIMARY KEY,
+                    event_id    TEXT NOT NULL,
+                    kind        TEXT NOT NULL,
+                    title       TEXT NOT NULL,
+                    summary     TEXT NOT NULL,
+                    resource    TEXT,
+                    confidence  REAL NOT NULL DEFAULT 0.7,
+                    status      TEXT NOT NULL DEFAULT 'observed',
+                    source_ref  TEXT,
+                    payload_json TEXT,
+                    FOREIGN KEY(event_id) REFERENCES investigation_events(event_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_investigation_evidence_event
+                    ON investigation_evidence(event_id);
+
+                INSERT OR IGNORE INTO projection_state(name, dirty)
+                    VALUES ('investigations', 1);
+
                 CREATE TABLE IF NOT EXISTS telemetry_anomalies (
                     anomaly_type TEXT NOT NULL,
                     entity_type  TEXT NOT NULL,
@@ -265,6 +437,10 @@ class TraceDB:
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at, description) VALUES(1, ?, ?)",
                 (time.time(), "Telemetry provenance and mission projection tables"),
             )
+            await conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations(version, applied_at, description) VALUES(2, ?, ?)",
+                (time.time(), "Investigation event, action, and evidence projections"),
+            )
             await conn.commit()
         logger.debug(f"[TraceDB] Initialized at {self.db_path}")
 
@@ -281,6 +457,7 @@ class TraceDB:
 
     async def save_trace(self, trace: Trace) -> None:
         """Upsert a Trace record."""
+        self._fresh_investigation_missions.clear()
         trace.calculate_totals()
         async with aiosqlite.connect(self.db_path) as conn:
             await conn.execute(
@@ -333,12 +510,13 @@ class TraceDB:
                 ),
             )
             await conn.execute(
-                "UPDATE projection_state SET dirty=1 WHERE name='missions'"
+                "UPDATE projection_state SET dirty=1 WHERE name IN ('missions', 'investigations')"
             )
             await conn.commit()
 
     async def save_span(self, span: Span) -> None:
         """Upsert a Span record."""
+        self._fresh_investigation_missions.clear()
         async with aiosqlite.connect(self.db_path) as conn:
             await conn.execute(
                 """
@@ -383,7 +561,7 @@ class TraceDB:
                 ),
             )
             await conn.execute(
-                "UPDATE projection_state SET dirty=1 WHERE name='missions'"
+                "UPDATE projection_state SET dirty=1 WHERE name IN ('missions', 'investigations')"
             )
             await conn.commit()
 
@@ -989,7 +1167,7 @@ class TraceDB:
                 (now,),
             )
             await conn.execute(
-                "UPDATE projection_state SET dirty=1 WHERE name='missions'"
+                "UPDATE projection_state SET dirty=1 WHERE name IN ('missions', 'investigations')"
             )
             await conn.commit()
         return {"updated": updated, "flagged": flagged}
@@ -1388,6 +1566,330 @@ class TraceDB:
                     trace["quality_flags"] = _safe_json_loads(trace.pop("quality_flags_json", None), [])
                     mission.traces.append(trace)
             return mission
+
+    async def refresh_investigation_projection(
+        self, mission_id: Optional[str] = None
+    ) -> Dict[str, int]:
+        """Rebuild the investigation story from authoritative traces and spans."""
+        await self.ensure_mission_projection()
+        async with aiosqlite.connect(self.db_path) as conn:
+            conn.row_factory = aiosqlite.Row
+            params: tuple[Any, ...] = (mission_id,) if mission_id else ()
+            where = " WHERE mission_id=?" if mission_id else ""
+            async with conn.execute(f"SELECT mission_id, session_id FROM missions{where}", params) as cursor:
+                missions = [dict(row) for row in await cursor.fetchall()]
+
+            total_events = total_actions = total_evidence = 0
+            for mission in missions:
+                current_id = mission["mission_id"]
+                await conn.execute(
+                    "DELETE FROM investigation_actions WHERE event_id IN "
+                    "(SELECT event_id FROM investigation_events WHERE mission_id=?)",
+                    (current_id,),
+                )
+                await conn.execute(
+                    "DELETE FROM investigation_evidence WHERE event_id IN "
+                    "(SELECT event_id FROM investigation_events WHERE mission_id=?)",
+                    (current_id,),
+                )
+                await conn.execute("DELETE FROM investigation_events WHERE mission_id=?", (current_id,))
+                async with conn.execute(
+                    "SELECT * FROM traces WHERE session_id=? ORDER BY start_time, trace_id",
+                    (mission["session_id"],),
+                ) as cursor:
+                    traces = [dict(row) for row in await cursor.fetchall()]
+
+                projected: List[Dict[str, Any]] = []
+                action_rows: Dict[str, Dict[str, Any]] = {}
+                evidence_rows: List[Dict[str, Any]] = []
+                for trace in traces:
+                    trace_id = trace["trace_id"]
+                    run_id = str(trace.get("run_id") or trace_id)
+                    trace_flags = list(_safe_json_loads(trace.get("quality_flags_json"), []))
+                    async with conn.execute(
+                        "SELECT * FROM spans WHERE trace_id=? ORDER BY start_time, span_id", (trace_id,)
+                    ) as cursor:
+                        spans = [dict(row) for row in await cursor.fetchall()]
+                    span_ids = {span["span_id"] for span in spans}
+                    projected.append({
+                        "event_id": f"trace:{trace_id}:start", "mission_id": current_id,
+                        "run_id": run_id, "trace_id": trace_id, "span_id": None,
+                        "parent_event_id": None, "event_type": "task_started", "category": "lifecycle",
+                        "actor": trace.get("owner"), "title": "Mission run started",
+                        "summary": _payload_summary(trace.get("task_input")), "status": "done",
+                        "occurred_at": float(trace.get("start_time") or 0), "ended_at": None,
+                        "duration_seconds": None, "lane": "mission", "parallel_group": None,
+                        "resource": None, "is_mutating": None, "confidence": .98,
+                        "data_origin": trace.get("data_origin") or "native",
+                        "completeness": float(trace.get("completeness") or 0),
+                        "quality_flags": trace_flags, "input_payload": trace.get("task_input"),
+                        "output_payload": None, "metadata": {"source": trace.get("source")},
+                    })
+
+                    for span in spans:
+                        metadata = _safe_json_loads_dict(span.get("metadata_json"))
+                        input_payload = _safe_json_loads(span.get("input_payload"), span.get("input_payload"))
+                        output_payload = _safe_json_loads(span.get("output_payload"), span.get("output_payload"))
+                        event_type, category = _event_semantics(span)
+                        parent_span = span.get("parent_span_id")
+                        flags = list(trace_flags)
+                        if parent_span and parent_span not in span_ids:
+                            flags.append("missing_parent_span")
+                        target = _resource_from(metadata, input_payload)
+                        mutation = _mutation_kind(str(span.get("name") or ""), input_payload) if span.get("kind") == "tool" else None
+                        summary = _payload_summary(span.get("error_message") or output_payload or input_payload)
+                        event_id = f"span:{span['span_id']}"
+                        projected.append({
+                            "event_id": event_id, "mission_id": current_id, "run_id": run_id,
+                            "trace_id": trace_id, "span_id": span["span_id"],
+                            "parent_event_id": f"span:{parent_span}" if parent_span in span_ids else f"trace:{trace_id}:start",
+                            "event_type": event_type, "category": category,
+                            "actor": span.get("agent_name") or span.get("model"),
+                            "title": str(span.get("name") or event_type).replace("_", " "),
+                            "summary": summary, "status": span.get("status") or "unknown",
+                            "occurred_at": float(span.get("start_time") or trace.get("start_time") or 0),
+                            "ended_at": span.get("end_time"), "duration_seconds": span.get("duration_seconds"),
+                            "lane": str(span.get("agent_name") or ("tools" if span.get("kind") == "tool" else span.get("kind") or "agent")),
+                            "parallel_group": None, "resource": target,
+                            "is_mutating": mutation == "write" if mutation else None,
+                            "confidence": .82, "data_origin": "derived",
+                            "completeness": max(0.0, float(trace.get("completeness") or 0) - (.1 if flags else 0)),
+                            "quality_flags": sorted(set(flags)), "input_payload": input_payload,
+                            "output_payload": output_payload, "metadata": metadata,
+                        })
+                        if span.get("kind") == "tool":
+                            action_rows[event_id] = {
+                                "action_id": f"action:{span['span_id']}", "event_id": event_id,
+                                "tool_name": str(span.get("name") or "tool"),
+                                "intent": _payload_summary(input_payload) or f"Run {span.get('name') or 'tool'}",
+                                "target": target, "mutation_kind": mutation or "unknown",
+                                "approval_status": str(metadata.get("approval_status") or "unknown"),
+                                "result_summary": _payload_summary(span.get("error_message") or output_payload),
+                                "rollback_status": str(metadata.get("rollback_status") or "unknown"),
+                                "verification_status": str(metadata.get("verification_status") or ("verified" if "verif" in str(span.get("name") or "").lower() and span.get("status") == "done" else "unknown")),
+                                "status": span.get("status") or "unknown",
+                            }
+                        if output_payload is not None or span.get("error_message"):
+                            evidence_rows.append({
+                                "evidence_id": f"evidence:{span['span_id']}", "event_id": event_id,
+                                "kind": "error" if span.get("error_message") else "tool_result" if span.get("kind") == "tool" else "agent_output",
+                                "title": f"{span.get('name') or 'Step'} result",
+                                "summary": _payload_summary(span.get("error_message") or output_payload),
+                                "resource": target, "confidence": .9 if span.get("kind") == "tool" else .72,
+                                "status": "failed" if span.get("error_message") else "observed",
+                                "source_ref": f"trace:{trace_id}/span:{span['span_id']}",
+                                "payload": output_payload or span.get("error_message"),
+                            })
+
+                    # Derive a best-effort critical path from the longest nested duration chain.
+                    span_map = {item["span_id"]: item for item in spans}
+                    children: Dict[Optional[str], List[str]] = {}
+                    for item in spans:
+                        parent = item.get("parent_span_id") if item.get("parent_span_id") in span_map else None
+                        children.setdefault(parent, []).append(item["span_id"])
+
+                    def critical_chain(span_id: str, seen: set[str]) -> tuple[float, List[str]]:
+                        if span_id in seen:
+                            return 0.0, []
+                        item = span_map[span_id]
+                        own = float(item.get("duration_seconds") or 0)
+                        branches = [critical_chain(child, seen | {span_id}) for child in children.get(span_id, [])]
+                        best = max(branches, default=(0.0, []), key=lambda value: value[0])
+                        return own + best[0], [span_id, *best[1]]
+
+                    roots = children.get(None, [])
+                    critical = set(max(
+                        (critical_chain(root, set()) for root in roots),
+                        default=(0.0, []), key=lambda value: value[0]
+                    )[1])
+                    for event in projected:
+                        if event.get("trace_id") == trace_id and event.get("span_id") in critical:
+                            event["metadata"]["critical_path"] = True
+
+                    terminal_status = str(trace.get("status") or "unknown")
+                    projected.append({
+                        "event_id": f"trace:{trace_id}:terminal", "mission_id": current_id,
+                        "run_id": run_id, "trace_id": trace_id, "span_id": None,
+                        "parent_event_id": f"trace:{trace_id}:start",
+                        "event_type": "task_failed" if terminal_status == "error" else "task_completed" if terminal_status == "done" else "task_state",
+                        "category": "error" if terminal_status == "error" else "lifecycle",
+                        "actor": trace.get("owner"), "title": f"Mission run {terminal_status}",
+                        "summary": _payload_summary(trace.get("task_output")), "status": terminal_status,
+                        "occurred_at": float(trace.get("end_time") or trace.get("start_time") or 0),
+                        "ended_at": trace.get("end_time"), "duration_seconds": trace.get("duration_seconds"),
+                        "lane": "mission", "parallel_group": None, "resource": None,
+                        "is_mutating": None, "confidence": .98,
+                        "data_origin": trace.get("data_origin") or "native",
+                        "completeness": float(trace.get("completeness") or 0), "quality_flags": trace_flags,
+                        "input_payload": None, "output_payload": trace.get("task_output"),
+                        "metadata": {"source": trace.get("source")},
+                    })
+
+                # Mark overlapping sibling spans as parallel work.
+                span_events = [item for item in projected if item.get("span_id")]
+                by_parent: Dict[str, List[Dict[str, Any]]] = {}
+                for item in span_events:
+                    by_parent.setdefault(str(item.get("parent_event_id")), []).append(item)
+                for parent, siblings in by_parent.items():
+                    for index, item in enumerate(siblings):
+                        item_end = float(item.get("ended_at") or item["occurred_at"])
+                        if any(
+                            index != other_index
+                            and item["occurred_at"] < float(other.get("ended_at") or other["occurred_at"])
+                            and float(other["occurred_at"]) < item_end
+                            for other_index, other in enumerate(siblings)
+                        ):
+                            item["parallel_group"] = parent
+
+                projected.sort(key=lambda item: (item["occurred_at"], item["event_id"]))
+                for sequence, item in enumerate(projected):
+                    item["sequence"] = sequence
+                    await conn.execute(
+                        """INSERT INTO investigation_events(
+                            event_id, mission_id, run_id, trace_id, span_id, parent_event_id,
+                            event_type, category, actor, title, summary, status, occurred_at,
+                            ended_at, duration_seconds, sequence, lane, parallel_group, resource,
+                            is_mutating, confidence, data_origin, completeness, quality_flags_json,
+                            input_payload, output_payload, metadata_json
+                        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        (
+                            item["event_id"], item["mission_id"], item["run_id"], item["trace_id"],
+                            item["span_id"], item["parent_event_id"], item["event_type"], item["category"],
+                            item["actor"], item["title"], item["summary"], item["status"], item["occurred_at"],
+                            item["ended_at"], item["duration_seconds"], sequence, item["lane"],
+                            item["parallel_group"], item["resource"],
+                            None if item["is_mutating"] is None else int(item["is_mutating"]),
+                            item["confidence"], item["data_origin"], item["completeness"],
+                            json.dumps(item["quality_flags"]), json.dumps(item["input_payload"], default=str) if item["input_payload"] is not None else None,
+                            json.dumps(item["output_payload"], default=str) if item["output_payload"] is not None else None,
+                            json.dumps(item["metadata"], default=str),
+                        ),
+                    )
+                for action in action_rows.values():
+                    await conn.execute(
+                        "INSERT INTO investigation_actions VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                        tuple(action.values()),
+                    )
+                for evidence in evidence_rows:
+                    await conn.execute(
+                        "INSERT INTO investigation_evidence VALUES (?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            evidence["evidence_id"], evidence["event_id"], evidence["kind"],
+                            evidence["title"], evidence["summary"], evidence["resource"],
+                            evidence["confidence"], evidence["status"], evidence["source_ref"],
+                            json.dumps(evidence["payload"], default=str),
+                        ),
+                    )
+                total_events += len(projected)
+                total_actions += len(action_rows)
+                total_evidence += len(evidence_rows)
+
+            if mission_id is None:
+                await conn.execute(
+                    "UPDATE projection_state SET dirty=0, updated_at=? WHERE name='investigations'",
+                    (time.time(),),
+                )
+            await conn.commit()
+        if mission_id:
+            self._fresh_investigation_missions.add(mission_id)
+        else:
+            self._fresh_investigation_missions = {item["mission_id"] for item in missions}
+        return {"events": total_events, "actions": total_actions, "evidence": total_evidence}
+
+    async def ensure_investigation_projection(self, mission_id: Optional[str] = None) -> None:
+        if mission_id and mission_id in self._fresh_investigation_missions:
+            return
+        async with aiosqlite.connect(self.db_path) as conn:
+            async with conn.execute(
+                "SELECT dirty, updated_at FROM projection_state WHERE name='investigations'"
+            ) as cursor:
+                row = await cursor.fetchone()
+            if mission_id:
+                async with conn.execute(
+                    "SELECT COUNT(*) FROM investigation_events WHERE mission_id=?", (mission_id,)
+                ) as cursor:
+                    count = int((await cursor.fetchone())[0])
+            else:
+                async with conn.execute("SELECT COUNT(*) FROM investigation_events") as cursor:
+                    count = int((await cursor.fetchone())[0])
+        if row is None or bool(row[0]) or count == 0:
+            await self.refresh_investigation_projection(mission_id)
+
+    @staticmethod
+    def _investigation_event_from_row(
+        row: Dict[str, Any], action: Optional[Dict[str, Any]], evidence: List[Dict[str, Any]]
+    ) -> InvestigationEvent:
+        action_model = InvestigationAction(**action) if action else None
+        evidence_models = []
+        for item in evidence:
+            values = dict(item)
+            values["payload"] = _safe_json_loads(values.pop("payload_json", None), None)
+            evidence_models.append(InvestigationEvidence(**values))
+        return InvestigationEvent(
+            **{
+                **row,
+                "is_mutating": None if row.get("is_mutating") is None else bool(row["is_mutating"]),
+                "quality_flags": _safe_json_loads(row.pop("quality_flags_json", None), []),
+                "input_payload": _safe_json_loads(row.get("input_payload"), row.get("input_payload")),
+                "output_payload": _safe_json_loads(row.get("output_payload"), row.get("output_payload")),
+                "metadata": _safe_json_loads_dict(row.pop("metadata_json", None)),
+                "action": action_model,
+                "evidence": evidence_models,
+            }
+        )
+
+    async def get_investigation_timeline(
+        self, mission_id: str, *, event_type: Optional[str] = None,
+        status: Optional[str] = None, lane: Optional[str] = None, limit: int = 1000
+    ) -> Optional[InvestigationTimeline]:
+        await self.ensure_investigation_projection(mission_id)
+        clauses = ["mission_id=?"]
+        params: List[Any] = [mission_id]
+        for column, value in (("event_type", event_type), ("status", status), ("lane", lane)):
+            if value:
+                clauses.append(f"{column}=?")
+                params.append(value)
+        params.append(max(1, min(int(limit), 5000)))
+        async with aiosqlite.connect(self.db_path) as conn:
+            conn.row_factory = aiosqlite.Row
+            async with conn.execute("SELECT 1 FROM missions WHERE mission_id=?", (mission_id,)) as cursor:
+                if await cursor.fetchone() is None:
+                    return None
+            async with conn.execute(
+                f"SELECT * FROM investigation_events WHERE {' AND '.join(clauses)} ORDER BY occurred_at, sequence LIMIT ?",
+                params,
+            ) as cursor:
+                rows = [dict(row) for row in await cursor.fetchall()]
+            event_ids = [row["event_id"] for row in rows]
+            actions: Dict[str, Dict[str, Any]] = {}
+            evidence: Dict[str, List[Dict[str, Any]]] = {}
+            if event_ids:
+                placeholders = ",".join("?" for _ in event_ids)
+                async with conn.execute(
+                    f"SELECT * FROM investigation_actions WHERE event_id IN ({placeholders})", event_ids
+                ) as cursor:
+                    actions = {row["event_id"]: dict(row) for row in await cursor.fetchall()}
+                async with conn.execute(
+                    f"SELECT * FROM investigation_evidence WHERE event_id IN ({placeholders}) ORDER BY evidence_id",
+                    event_ids,
+                ) as cursor:
+                    for item in await cursor.fetchall():
+                        values = dict(item)
+                        evidence.setdefault(values["event_id"], []).append(values)
+            events = [
+                self._investigation_event_from_row(
+                    row, actions.get(row["event_id"]), evidence.get(row["event_id"], [])
+                )
+                for row in rows
+            ]
+        counts: Dict[str, int] = {"total": len(events)}
+        for event in events:
+            counts[event.event_type] = counts.get(event.event_type, 0) + 1
+        return InvestigationTimeline(
+            mission_id=mission_id, generated_at=time.time(),
+            partial=any(event.completeness < 1 or event.quality_flags for event in events),
+            counts=counts, lanes=sorted({event.lane for event in events}), events=events,
+        )
 
     async def mission_facets(self) -> Dict[str, Any]:
         await self.ensure_mission_projection()

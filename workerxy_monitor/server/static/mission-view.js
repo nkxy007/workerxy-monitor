@@ -1,7 +1,7 @@
 (function (global) {
   'use strict';
 
-  const state = { items: [], selectedId: null, detail: null, offset: 0, hasMore: false, loading: false, loaded: false, tab: 'outcome', filters: { q: '', lifecycle: '', owner: '' } };
+  const state = { items: [], selectedId: null, detail: null, timeline: null, selectedEventId: null, offset: 0, hasMore: false, loading: false, loaded: false, tab: 'outcome', filters: { q: '', lifecycle: '', owner: '' }, eventFilters: { type: '', lane: '', status: '' } };
   const LIMIT = 50;
 
   function escapeHTML(value) {
@@ -259,9 +259,56 @@
     return `<div class="mission-panel"><section class="mission-section"><div class="mission-section-label">Latest outcome</div><h3>Agent conclusion</h3><div class="mission-prose">${output ? MessageRenderer.render(output, 'assistant') : '<p class="mission-muted">No outcome has been captured yet.</p>'}</div></section><section class="mission-section"><div class="mission-section-label">Operational context</div><h3>What matters now</h3><div class="mission-chip-list">${(mission.affected_resources || []).map(item => `<span class="mission-chip"><i class="fa-solid fa-server"></i> ${escapeHTML(item)}</span>`).join('') || '<span class="mission-muted">No affected resources identified.</span>'}</div>${mission.pending_action ? `<p class="mission-prose" style="margin-top:.7rem"><strong>Pending action:</strong> ${escapeHTML(mission.pending_action)}</p>` : ''}</section></div>`;
   }
 
-  function renderActivity(mission) {
-    const runs = mission.runs || [];
-    return `<div class="mission-panel"><section class="mission-section"><h3>Run activity</h3><div class="mission-timeline">${runs.map(run => `<div class="mission-event"><div class="mission-event-head"><span>${escapeHTML(run.title || run.current_step || run.kind || 'Agent run')}</span><time>${escapeHTML(formatTime(run.started_at))}</time></div><p>${escapeHTML(run.agent || 'Unattributed agent')} · ${escapeHTML(label(run.state))} · ${formatNumber(run.total_spans)} spans${run.error_count ? ` · ${formatNumber(run.error_count)} errors` : ''}</p></div>`).join('') || '<p class="mission-muted">No run activity is available.</p>'}</div></section></div>`;
+  function eventIcon(event) {
+    return ({ lifecycle: 'fa-flag-checkered', coordination: 'fa-code-branch', decision: 'fa-diamond-turn-right', execution: 'fa-terminal', evidence: 'fa-magnifying-glass-chart', error: 'fa-triangle-exclamation' })[event.category] || 'fa-circle';
+  }
+
+  function renderEventInspector(event) {
+    if (!event) return '<aside class="investigation-inspector"><div class="mission-state"><i class="fa-solid fa-arrow-pointer"></i><span>Select an activity to inspect its meaning and source.</span></div></aside>';
+    const action = event.action;
+    const sourceButton = event.trace_id ? `<button class="mission-button" data-trace-id="${escapeHTML(event.trace_id)}" data-span-id="${escapeHTML(event.span_id || '')}"><i class="fa-solid fa-wave-square"></i> Open source ${event.span_id ? 'span' : 'trace'}</button>` : '';
+    return `<aside class="investigation-inspector">
+      <div class="investigation-inspector-head"><div><span class="mission-section-label">${escapeHTML(label(event.category))} · ${escapeHTML(label(event.event_type))}</span><h3>${escapeHTML(event.title)}</h3></div><span class="mission-badge ${event.status === 'error' ? 'failed' : event.status === 'running' ? 'active' : 'completed'}">${escapeHTML(label(event.status))}</span></div>
+      <p class="investigation-summary">${escapeHTML(event.summary || 'No semantic summary was available.')}</p>
+      <dl class="investigation-facts"><div><dt>Actor / lane</dt><dd>${escapeHTML(event.actor || 'Unattributed')} · ${escapeHTML(event.lane)}</dd></div><div><dt>When</dt><dd>${escapeHTML(formatTime(event.occurred_at))}${event.duration_seconds != null ? ` · ${escapeHTML(duration(event.duration_seconds))}` : ''}</dd></div><div><dt>Resource</dt><dd>${escapeHTML(event.resource || 'Not identified')}</dd></div><div><dt>Provenance</dt><dd>${escapeHTML(label(event.data_origin))} · ${Math.round(Number(event.completeness || 0) * 100)}%</dd></div></dl>
+      ${action ? `<section class="semantic-action"><span class="mission-section-label">Semantic action</span><h4>${escapeHTML(action.tool_name)}</h4><dl class="investigation-facts"><div><dt>Intent</dt><dd>${escapeHTML(action.intent)}</dd></div><div><dt>Target</dt><dd>${escapeHTML(action.target || 'Not identified')}</dd></div><div><dt>Mode</dt><dd><span class="action-mode ${escapeHTML(action.mutation_kind)}">${escapeHTML(label(action.mutation_kind))}</span></dd></div><div><dt>Approval</dt><dd>${escapeHTML(label(action.approval_status))}</dd></div><div><dt>Result</dt><dd>${escapeHTML(action.result_summary || label(action.status))}</dd></div><div><dt>Verification / rollback</dt><dd>${escapeHTML(label(action.verification_status))} · ${escapeHTML(label(action.rollback_status))}</dd></div></dl></section>` : ''}
+      ${(event.evidence || []).length ? `<section class="investigation-evidence"><span class="mission-section-label">Evidence</span>${event.evidence.map(item => `<article><strong>${escapeHTML(item.title)}</strong><span>${escapeHTML(item.summary)}</span><small>${Math.round(Number(item.confidence || 0) * 100)}% confidence · ${escapeHTML(label(item.status))}</small></article>`).join('')}</section>` : ''}
+      ${event.input_payload != null ? `<details class="investigation-payload"><summary>Input payload</summary>${MessageRenderer.render(event.input_payload, 'user')}</details>` : ''}
+      ${event.output_payload != null ? `<details class="investigation-payload"><summary>Output payload</summary>${MessageRenderer.render(event.output_payload, 'assistant')}</details>` : ''}
+      ${Object.keys(event.metadata || {}).length ? `<details class="investigation-payload"><summary>Metadata</summary>${MessageRenderer.render(event.metadata, 'tool')}</details>` : ''}
+      <div class="investigation-source">${sourceButton}</div>
+    </aside>`;
+  }
+
+  function renderActivity() {
+    const timeline = state.timeline;
+    if (!timeline) return '<div class="mission-panel"><div class="mission-state"><i class="fa-solid fa-circle-notch fa-spin"></i><span>Building investigation timeline…</span></div></div>';
+    const allEvents = timeline.events || [];
+    const types = [...new Set(allEvents.map(event => event.event_type))].sort();
+    const statuses = [...new Set(allEvents.map(event => event.status))].sort();
+    const visible = allEvents.filter(event => (!state.eventFilters.type || event.event_type === state.eventFilters.type) && (!state.eventFilters.lane || event.lane === state.eventFilters.lane) && (!state.eventFilters.status || event.status === state.eventFilters.status));
+    if (!visible.some(event => event.event_id === state.selectedEventId)) state.selectedEventId = visible[0]?.event_id || null;
+    const selected = allEvents.find(event => event.event_id === state.selectedEventId);
+    const start = allEvents.length ? Math.min(...allEvents.map(event => Number(event.occurred_at || 0))) : 0;
+    const end = Math.max(...allEvents.map(event => Number(event.ended_at || event.occurred_at || 0)), start + 1);
+    const span = Math.max(1, end - start);
+    const waterfall = (timeline.lanes || []).map(laneName => {
+      const bars = allEvents.filter(event => event.lane === laneName && event.span_id).map(event => {
+        const left = Math.max(0, ((Number(event.occurred_at) - start) / span) * 100);
+        const width = Math.max(1.5, ((Number(event.ended_at || event.occurred_at) - Number(event.occurred_at)) / span) * 100);
+        return `<button title="${escapeHTML(event.title)}" data-event-id="${escapeHTML(event.event_id)}" class="waterfall-bar ${event.parallel_group ? 'parallel' : ''} ${event.metadata?.critical_path ? 'critical' : ''} ${event.status === 'error' ? 'error' : ''}" style="left:${left.toFixed(2)}%;width:${Math.min(100 - left, width).toFixed(2)}%"></button>`;
+      }).join('');
+      return `<div class="waterfall-lane"><span>${escapeHTML(laneName)}</span><div>${bars}</div></div>`;
+    }).join('');
+    const count = type => Number(timeline.counts?.[type] || 0);
+    const interventions = count('approval') + count('clarification');
+    return `<div class="mission-panel investigation-panel">
+      ${timeline.partial ? '<div class="investigation-warning"><i class="fa-solid fa-circle-info"></i><span>This story includes inferred or incomplete telemetry. Source links and quality flags remain visible.</span></div>' : ''}
+      <section class="mission-section investigation-overview"><div class="investigation-stat"><span>Activities</span><strong>${formatNumber(allEvents.length)}</strong></div><div class="investigation-stat"><span>Parallel</span><strong>${formatNumber(allEvents.filter(event => event.parallel_group).length)}</strong></div><div class="investigation-stat"><span>Retries</span><strong>${formatNumber(count('retry'))}</strong></div><div class="investigation-stat"><span>Waits</span><strong>${formatNumber(count('wait'))}</strong></div><div class="investigation-stat"><span>Interventions</span><strong>${formatNumber(interventions)}</strong></div><div class="investigation-stat"><span>Errors</span><strong>${formatNumber(allEvents.filter(event => event.status === 'error' || event.event_type === 'task_failed').length)}</strong></div></section>
+      <section class="mission-section"><div class="investigation-section-head"><div><span class="mission-section-label">Execution playback</span><h3>Agents and tools over time</h3></div><span class="mission-muted"><i class="fa-solid fa-diamond"></i> critical path · purple parallel · derived from spans, not reconstructed state</span></div><div class="investigation-waterfall">${waterfall || '<p class="mission-muted">No timed spans are available.</p>'}</div></section>
+      <section class="investigation-controls"><select id="event-type-filter"><option value="">All activity types</option>${types.map(value => `<option value="${escapeHTML(value)}" ${state.eventFilters.type === value ? 'selected' : ''}>${escapeHTML(label(value))}</option>`).join('')}</select><select id="event-lane-filter"><option value="">All lanes</option>${(timeline.lanes || []).map(value => `<option value="${escapeHTML(value)}" ${state.eventFilters.lane === value ? 'selected' : ''}>${escapeHTML(value)}</option>`).join('')}</select><select id="event-status-filter"><option value="">All statuses</option>${statuses.map(value => `<option value="${escapeHTML(value)}" ${state.eventFilters.status === value ? 'selected' : ''}>${escapeHTML(label(value))}</option>`).join('')}</select><span>${formatNumber(visible.length)} shown</span></section>
+      <div class="investigation-workspace"><div class="investigation-events">${visible.map(event => `<button type="button" class="investigation-event ${state.selectedEventId === event.event_id ? 'active' : ''} ${event.category === 'error' ? 'error' : ''}" data-event-id="${escapeHTML(event.event_id)}"><span class="investigation-event-icon"><i class="fa-solid ${eventIcon(event)}"></i></span><span class="investigation-event-copy"><span><strong>${escapeHTML(event.title)}</strong><time>${escapeHTML(formatTime(event.occurred_at))}</time></span><small>${escapeHTML(event.actor || event.lane)} · ${escapeHTML(label(event.event_type))}${event.parallel_group ? ' · parallel' : ''}${event.metadata?.critical_path ? ' · critical path' : ''}${event.action ? ` · ${escapeHTML(event.action.mutation_kind)}` : ''}</small><em>${escapeHTML(event.summary || 'No summary captured')}</em></span></button>`).join('') || '<div class="mission-state"><span>No activities match these filters.</span></div>'}</div>${renderEventInspector(selected)}</div>
+    </div>`;
   }
 
   function renderMessages(mission) {
@@ -280,7 +327,7 @@
   function renderDetail() {
     const mission = state.detail;
     if (!mission) return;
-    const tabs = [['outcome', 'Outcome'], ['activity', 'Activity'], ['messages', 'Messages'], ['execution', 'Runs & traces'], ['quality', 'Quality']];
+    const tabs = [['outcome', 'Outcome'], ['activity', 'Investigation'], ['messages', 'Messages'], ['execution', 'Runs & traces'], ['quality', 'Quality']];
     const content = { outcome: renderOutcome, activity: renderActivity, messages: renderMessages, execution: renderExecution, quality: renderQuality }[state.tab](mission);
     $('mission-detail').innerHTML = `${renderHero(mission)}<nav class="mission-tabs" aria-label="Mission detail sections">${tabs.map(([key, text]) => `<button type="button" class="mission-tab${state.tab === key ? ' active' : ''}" data-mission-tab="${key}">${text}</button>`).join('')}</nav><div id="mission-panel-content">${content}</div>`;
     $('mission-detail').querySelectorAll('[data-mission-tab]').forEach(button => button.addEventListener('click', () => {
@@ -288,7 +335,9 @@
       updateRoute();
       renderDetail();
     }));
-    $('mission-detail').querySelectorAll('[data-trace-id]').forEach(button => button.addEventListener('click', () => openTrace(button.dataset.traceId)));
+    $('mission-detail').querySelectorAll('[data-trace-id]').forEach(button => button.addEventListener('click', () => openTrace(button.dataset.traceId, button.dataset.spanId)));
+    $('mission-detail').querySelectorAll('[data-event-id]').forEach(button => button.addEventListener('click', () => { state.selectedEventId = button.dataset.eventId; renderDetail(); }));
+    [['event-type-filter', 'type'], ['event-lane-filter', 'lane'], ['event-status-filter', 'status']].forEach(([id, key]) => $(id)?.addEventListener('change', event => { state.eventFilters[key] = event.target.value; renderDetail(); }));
   }
 
   async function selectMission(id, scroll) {
@@ -298,7 +347,11 @@
     renderMissionList();
     $('mission-detail').innerHTML = '<div class="mission-state"><i class="fa-solid fa-circle-notch fa-spin"></i><span>Loading mission detail…</span></div>';
     try {
-      state.detail = await fetchJSON(`/api/missions/${encodeURIComponent(id)}`);
+      [state.detail, state.timeline] = await Promise.all([
+        fetchJSON(`/api/missions/${encodeURIComponent(id)}`),
+        fetchJSON(`/api/missions/${encodeURIComponent(id)}/timeline`)
+      ]);
+      state.selectedEventId = state.timeline.events?.[0]?.event_id || null;
       renderDetail();
       if (scroll !== false && innerWidth < 761) $('mission-detail').scrollIntoView({ behavior: 'smooth' });
     } catch (error) {
@@ -306,9 +359,21 @@
     }
   }
 
-  function openTrace(traceId) {
+  function openTrace(traceId, spanId) {
     if (typeof global.switchView === 'function') global.switchView('traces');
-    if (typeof global.selectTrace === 'function') global.selectTrace(traceId);
+    if (spanId && typeof global.openTraceSpan === 'function') global.openTraceSpan(traceId, spanId);
+    else if (typeof global.selectTrace === 'function') global.selectTrace(traceId);
+  }
+
+  async function openMissionEvent(missionId, eventId) {
+    state.tab = 'activity';
+    await selectMission(missionId, false);
+    if ((state.timeline?.events || []).some(item => item.event_id === eventId)) {
+      state.selectedEventId = eventId;
+    }
+    state.tab = 'activity';
+    updateRoute();
+    renderDetail();
   }
 
   function debounce(callback, delay) {
@@ -340,6 +405,7 @@
 
   global.loadMissions = loadMissions;
   global.selectMission = selectMission;
+  global.openMissionEvent = openMissionEvent;
   if (typeof document !== 'undefined') {
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bindUI);
     else bindUI();

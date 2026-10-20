@@ -35,3 +35,17 @@ def test_mission_detail_keeps_trace_drill_down():
     assert "data-trace-id" in script
     assert "/api/telemetry/health" in script
     assert "/api/missions/refresh" in script
+
+
+def test_investigation_view_links_events_actions_evidence_and_spans():
+    script = (STATIC / "mission-view.js").read_text()
+    html = (STATIC / "index.html").read_text()
+
+    assert "/timeline" in script
+    assert "Execution playback" in script
+    assert "Semantic action" in script
+    assert "event.parallel_group" in script
+    assert "global.openMissionEvent = openMissionEvent" in script
+    assert "global.openTraceSpan" in script
+    assert "View in investigation" in html
+    assert "Replay Step:" not in html

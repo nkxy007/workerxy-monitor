@@ -18,7 +18,7 @@ console = Console()
 
 @click.group()
 def main():
-    """WorkerXY Monitor — Agent Tracing, Replay, and Evaluation CLI."""
+    """WorkerXY Monitor — Agent Tracing, Execution Playback, and Evaluation CLI."""
     pass
 
 
