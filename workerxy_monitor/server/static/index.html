@@ -49,6 +49,9 @@
         <button id="tab-analytics" onclick="switchView('analytics')" class="px-3 py-1 text-xs font-semibold rounded-md text-slate-400 hover:text-slate-200 flex items-center gap-1.5">
           <i class="fa-solid fa-chart-line"></i> Task Benchmarks & Analytics
         </button>
+        <button id="tab-benchmarks" onclick="switchView('benchmarks')" class="px-3 py-1 text-xs font-semibold rounded-md text-slate-400 hover:text-slate-200 flex items-center gap-1.5">
+          <i class="fa-solid fa-flask-vial text-indigo-400"></i> Benchmarking & Evaluation
+        </button>
       </div>
     </div>
 
@@ -80,6 +83,7 @@
     </div>
 
   </header>
+
 
   <!-- Main Layout -->
   <div id="view-traces-container" class="flex-1 flex overflow-hidden">
@@ -377,6 +381,367 @@
 
   </div>
 
+  <!-- Benchmarking & Evaluation View Container -->
+  <div id="view-benchmarks-container" class="hidden flex-1 flex flex-col overflow-hidden bg-slate-950">
+    <!-- Sub-tab Header Navigation -->
+    <div class="bg-slate-900 border-b border-slate-800 px-6 py-2 flex items-center justify-between flex-wrap gap-2 shadow-sm">
+      <div class="flex items-center space-x-2 bg-slate-950 p-1 rounded-lg border border-slate-800">
+        <button id="bench-subtab-library-btn" onclick="switchBenchSubTab('library')" class="px-3 py-1 text-xs font-semibold rounded-md bg-sky-950 text-sky-400 border border-sky-800 flex items-center gap-1.5 transition">
+          <i class="fa-solid fa-book-bookmark"></i> 📋 Task Library & Ground Truth
+        </button>
+        <button id="bench-subtab-results-btn" onclick="switchBenchSubTab('results')" class="px-3 py-1 text-xs font-semibold rounded-md text-slate-400 hover:text-slate-200 flex items-center gap-1.5 transition">
+          <i class="fa-solid fa-chart-pie"></i> 📊 Evaluation Results & Leaderboard
+        </button>
+      </div>
+
+      <div class="flex items-center space-x-2">
+        <button onclick="openCreateTaskModal()" class="px-3 py-1.5 bg-sky-600 hover:bg-sky-500 text-xs font-medium text-white rounded-md transition flex items-center gap-1.5 shadow-sm">
+          <i class="fa-solid fa-plus"></i> Create Task
+        </button>
+        <button onclick="triggerFGSImport()" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 rounded-md border border-slate-700 transition flex items-center gap-1.5">
+          <i class="fa-solid fa-file-import text-amber-400"></i> Import FGS DB
+        </button>
+        <button onclick="loadBenchmarkData()" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 rounded-md border border-slate-700 transition flex items-center gap-1.5">
+          <i class="fa-solid fa-arrows-rotate text-sky-400"></i> Refresh
+        </button>
+        <button id="bench-eveng-settings-btn" onclick="openEvengSettingsModal()" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 rounded-md border border-slate-700 transition flex items-center gap-1.5" title="WorkerXY EVE-NG Connection Settings">
+          <i class="fa-solid fa-gear text-slate-400"></i>
+          <span id="bench-eveng-host-badge" class="text-[10px] font-mono text-slate-500 max-w-[120px] truncate">EVE-NG</span>
+          <span id="bench-eveng-status-dot" class="w-2 h-2 rounded-full bg-slate-600"></span>
+        </button>
+      </div>
+    </div>
+
+    <!-- SUB-TAB A: Task Library & Ground Truth Specification -->
+    <div id="bench-subtab-library" class="flex-1 flex overflow-hidden">
+      <!-- Left Sidebar: Task Browser -->
+      <aside class="w-80 md:w-96 bg-slate-900 border-r border-slate-800 flex flex-col">
+        <div class="p-3 border-b border-slate-800 bg-slate-900/60 space-y-2">
+          <div class="relative">
+            <i class="fa-solid fa-magnifying-glass absolute left-3 top-2.5 text-xs text-slate-500"></i>
+            <input type="text" id="bench-search-input" onkeyup="filterBenchmarkTasks()" placeholder="Search tasks by title, fault, or device..." class="w-full bg-slate-950 text-slate-200 text-xs pl-8 pr-3 py-2 rounded-md border border-slate-800 focus:outline-none focus:border-sky-500">
+          </div>
+          <div class="grid grid-cols-2 gap-2 text-xs">
+            <select id="bench-filter-category" onchange="filterBenchmarkTasks()" class="bg-slate-950 text-slate-200 text-xs px-2 py-1.5 rounded border border-slate-800 focus:outline-none focus:border-sky-500">
+              <option value="">All Categories</option>
+              <option value="routing">Routing (L3)</option>
+              <option value="switching">Switching (L2)</option>
+              <option value="security">Security / Firewall</option>
+              <option value="services">Network Services</option>
+              <option value="system">System / Physical</option>
+            </select>
+            <select id="bench-filter-difficulty" onchange="filterBenchmarkTasks()" class="bg-slate-950 text-slate-200 text-xs px-2 py-1.5 rounded border border-slate-800 focus:outline-none focus:border-sky-500">
+              <option value="">All Difficulties</option>
+              <option value="1">L1 — Single Fault</option>
+              <option value="2">L2 — Protocol Mismatch</option>
+              <option value="3">L3 — Cross-Domain</option>
+              <option value="4">L4 — Hidden Cause</option>
+              <option value="5">L5 — Cascading Failure</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="bench-tasks-container" class="flex-1 overflow-y-auto divide-y divide-slate-800/50">
+          <div class="p-8 text-center text-slate-500 text-xs">Loading benchmark tasks...</div>
+        </div>
+      </aside>
+
+      <!-- Right Detail: Ground Truth Specification -->
+      <main class="flex-1 flex flex-col bg-slate-950 overflow-hidden">
+        <div id="bench-task-empty" class="flex-1 flex flex-col items-center justify-center text-slate-500">
+          <i class="fa-solid fa-book-open text-4xl mb-3 text-slate-700"></i>
+          <p class="text-sm font-medium">Select a benchmark task from the library to inspect its ground truth</p>
+        </div>
+
+        <div id="bench-task-detail" class="hidden flex-1 overflow-y-auto p-6 space-y-5">
+          <!-- Task Header Banner -->
+          <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-3">
+            <div class="flex items-center justify-between flex-wrap gap-2">
+              <div class="flex items-center space-x-2">
+                <span id="bench-detail-difficulty" class="px-2.5 py-0.5 text-xs font-bold rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800">L1</span>
+                <span id="bench-detail-severity" class="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-amber-950 text-amber-400 border border-amber-800">medium</span>
+                <span id="bench-detail-layer" class="px-2 py-0.5 text-xs font-mono rounded bg-slate-800 text-slate-300">L3</span>
+                <span id="bench-detail-category" class="px-2 py-0.5 text-xs rounded bg-sky-950 text-sky-300 font-semibold uppercase">routing</span>
+                <span id="bench-detail-adversarial-tag" class="hidden px-2.5 py-0.5 text-xs font-bold rounded-full bg-rose-950 text-rose-400 border border-rose-800">⚠️ ADVERSARIAL</span>
+              </div>
+              <div class="text-xs text-slate-400 flex items-center gap-3">
+                <div>Device: <span id="bench-detail-device" class="font-mono font-bold text-sky-400">-</span></div>
+                <div>Pass Threshold: <span id="bench-detail-threshold" class="font-mono text-emerald-400 font-bold">75%</span></div>
+              </div>
+            </div>
+            <h2 id="bench-detail-title" class="text-lg font-bold text-white tracking-tight">Task Title</h2>
+            <div class="flex items-center gap-2 flex-wrap" id="bench-detail-tags"></div>
+          </div>
+
+          <!-- Scenario Narrative Card -->
+          <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-md space-y-2">
+            <h3 class="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+              <i class="fa-solid fa-file-lines text-sky-400"></i> Scenario Description & Operational Context
+            </h3>
+            <p id="bench-detail-description" class="text-xs text-slate-300 leading-relaxed font-sans bg-slate-950 p-3.5 rounded-lg border border-slate-800/80">-</p>
+            <div id="bench-detail-topology-box" class="text-xs text-slate-400 bg-slate-950 p-3 rounded-lg border border-slate-800/80 font-mono">
+              <span class="text-slate-500 font-sans font-semibold">Topology Context:</span> <span id="bench-detail-topology">-</span>
+            </div>
+          </div>
+
+          <!-- Ground Truth Cards Grid -->
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <!-- Expected Symptoms -->
+            <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-md space-y-3">
+              <h3 class="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                <i class="fa-solid fa-triangle-exclamation text-amber-400"></i> Expected Observable Symptoms
+              </h3>
+              <div id="bench-detail-symptoms" class="space-y-1.5 text-xs font-mono text-slate-300"></div>
+            </div>
+
+            <!-- Expected Root Cause -->
+            <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-md space-y-3">
+              <h3 class="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                <i class="fa-solid fa-bullseye text-emerald-400"></i> Ground Truth Root Cause
+              </h3>
+              <div id="bench-detail-root-cause" class="bg-slate-950 p-3.5 rounded-lg border border-slate-800/80 text-xs font-mono text-emerald-300 space-y-1"></div>
+            </div>
+          </div>
+
+          <!-- Accepted Solutions -->
+          <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-md space-y-3">
+            <div class="flex items-center justify-between">
+              <h3 class="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                <i class="fa-solid fa-wrench text-indigo-400"></i> Accepted Solutions & Remediation Pathways
+              </h3>
+              <span id="bench-detail-solutions-count" class="text-xs text-slate-500 font-mono">1 solution</span>
+            </div>
+            <div id="bench-detail-solutions-container" class="space-y-3"></div>
+          </div>
+
+          <!-- Verification Steps -->
+          <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-md space-y-3">
+            <h3 class="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+              <i class="fa-solid fa-clipboard-check text-sky-400"></i> Service Restoration & Verification Checklist
+            </h3>
+            <div id="bench-detail-verification" class="space-y-1.5 text-xs font-mono text-slate-300"></div>
+          </div>
+
+          <!-- EVE-NG Lab Propagation & Verification Action Panel -->
+          <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-md space-y-4">
+            <div class="flex items-center justify-between flex-wrap gap-3">
+              <div>
+                <h3 class="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                  <i class="fa-solid fa-flask-vial text-sky-400"></i> EVE-NG Lab Propagation & Verification
+                </h3>
+                <p class="text-[11px] text-slate-400 mt-0.5">Propagate this fault into a running lab environment or roll back prior fault injection.</p>
+              </div>
+              <div class="flex items-center space-x-2">
+                <button id="btn-propagate-task" onclick="openPropagateModal()" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white rounded-lg transition flex items-center gap-1.5 shadow-md shadow-indigo-950/50">
+                  <i class="fa-solid fa-bolt text-indigo-200"></i> Propagate to Lab
+                </button>
+                <button id="btn-rollback-task" onclick="openRollbackModal()" disabled class="px-4 py-2 bg-amber-600 hover:bg-amber-500 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold text-white rounded-lg transition flex items-center gap-1.5 shadow-md shadow-amber-950/50">
+                  <i class="fa-solid fa-rotate-left text-amber-200"></i> Rollback
+                </button>
+              </div>
+            </div>
+
+            <!-- Inline Job Status & Trace Panel -->
+            <div id="bench-lab-job-panel" class="hidden bg-slate-950 border border-slate-800 rounded-lg p-4 space-y-3">
+              <div class="flex items-center justify-between border-b border-slate-800/80 pb-2">
+                <div id="bench-lab-job-header" class="text-xs font-semibold flex items-center gap-2"></div>
+                <button onclick="document.getElementById('bench-lab-job-panel').classList.add('hidden')" class="text-slate-500 hover:text-slate-300 text-xs transition">
+                  <i class="fa-solid fa-xmark"></i>
+                </button>
+              </div>
+
+              <!-- Steps trace list -->
+              <div id="bench-lab-job-steps" class="space-y-1 py-1"></div>
+
+              <!-- Collapsible Commands Block -->
+              <div id="bench-lab-job-commands" class="hidden border-t border-slate-800/60 pt-2">
+                <button onclick="toggleLabCommands()" class="flex items-center gap-1.5 text-[11px] font-mono text-slate-400 hover:text-slate-200 transition">
+                  <i id="bench-lab-cmd-chevron" class="fa-solid fa-chevron-right text-[9px]"></i>
+                  <span id="bench-lab-cmd-label">Show commands</span>
+                </button>
+                <pre id="bench-lab-job-cmd-block" class="hidden mt-2 p-3 bg-slate-900 rounded border border-slate-800 text-[11px] font-mono text-emerald-300 whitespace-pre-wrap max-h-40 overflow-y-auto"></pre>
+              </div>
+
+              <!-- Error Card -->
+              <div id="bench-lab-job-error" class="hidden bg-rose-950/40 border border-rose-800/60 rounded p-3 text-xs text-rose-200 space-y-1">
+                <div class="font-bold flex items-center gap-1.5 text-rose-300">
+                  <i class="fa-solid fa-circle-exclamation"></i>
+                  <span id="bench-lab-error-code">ERROR</span>
+                </div>
+                <p id="bench-lab-error-msg" class="text-[11px] text-rose-300/90 leading-relaxed"></p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <!-- SUB-TAB B: Evaluation Results, Scorecards & Multi-Agent Comparisons -->
+    <div id="bench-subtab-results" class="hidden flex-1 flex overflow-hidden">
+      <!-- Left Panel: Task Selector & Aggregate Summary -->
+      <aside class="w-72 bg-slate-900 border-r border-slate-800 flex flex-col p-4 space-y-4 overflow-y-auto">
+        <div>
+          <label class="block text-xs font-bold text-slate-300 mb-1.5 uppercase tracking-wider">Select Benchmark Task:</label>
+          <select id="bench-eval-task-select" onchange="onEvalTaskSelectChange()" class="w-full bg-slate-950 text-slate-200 text-xs p-2.5 rounded-lg border border-slate-800 focus:outline-none focus:border-sky-500">
+            <option value="">Loading tasks...</option>
+          </select>
+        </div>
+
+        <!-- Aggregate Dashboard Summary Box -->
+        <div class="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-3 shadow-inner">
+          <div class="text-xs font-bold text-slate-300 flex items-center justify-between border-b border-slate-800 pb-2">
+            <span><i class="fa-solid fa-gauge text-sky-400"></i> Benchmark Summary</span>
+            <span class="text-[10px] bg-slate-800 px-1.5 py-0.5 rounded text-slate-400 font-mono" id="bench-dash-total-tasks">18 Tasks</span>
+          </div>
+          <div class="space-y-2 text-xs">
+            <div class="flex justify-between items-center"><span class="text-slate-400">Weighted Mean:</span> <span id="bench-dash-mean" class="font-mono font-bold text-emerald-400">-</span></div>
+            <div class="flex justify-between items-center"><span class="text-slate-400">Overall Pass Rate:</span> <span id="bench-dash-passrate" class="font-mono font-bold text-sky-400">-</span></div>
+            <div class="flex justify-between items-center"><span class="text-slate-400">Total Agent Runs:</span> <span id="bench-dash-runs" class="font-mono text-slate-200 font-semibold">-</span></div>
+            <div class="flex justify-between items-center"><span class="text-slate-400">Weakest Dimension:</span> <span id="bench-dash-weakest" class="font-mono text-amber-400 text-[11px]">-</span></div>
+            <div class="flex justify-between items-center"><span class="text-slate-400">Total Eval Cost:</span> <span id="bench-dash-cost" class="font-mono text-emerald-300 font-semibold">-</span></div>
+          </div>
+        </div>
+
+        <!-- Global Leaderboard Quick View -->
+        <div class="space-y-2">
+          <h4 class="text-xs font-bold text-slate-400 uppercase tracking-wider flex items-center justify-between">
+            <span><i class="fa-solid fa-trophy text-amber-400"></i> Top Agents</span>
+          </h4>
+          <div id="bench-quick-leaderboard" class="space-y-1.5 text-xs font-mono">
+            <div class="text-slate-500 text-[11px]">Loading leaderboard...</div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Center Panel: Agent Runs Table & Trajectory Inspector -->
+      <main class="flex-1 flex flex-col bg-slate-950 overflow-hidden">
+        <div class="p-4 bg-slate-900/60 border-b border-slate-800 flex items-center justify-between flex-wrap gap-2">
+          <div class="flex items-center space-x-3">
+            <h3 id="bench-eval-active-task-title" class="text-sm font-bold text-white tracking-tight">Select a task above to inspect evaluation runs</h3>
+          </div>
+          <div class="flex items-center space-x-2">
+            <button onclick="openLinkTraceModal()" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 rounded-md border border-slate-700 transition flex items-center gap-1.5">
+              <i class="fa-solid fa-link text-sky-400"></i> Link Trace
+            </button>
+            <button onclick="openEvaluateBenchmarkModal()" class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white rounded-md transition flex items-center gap-1.5 shadow-sm">
+              <i class="fa-solid fa-brain text-indigo-200"></i> Evaluate Selected Run
+            </button>
+          </div>
+        </div>
+
+        <!-- Runs Table & Trajectory Split -->
+        <div class="flex-1 overflow-y-auto p-4 space-y-4">
+          <!-- Runs Table -->
+          <div class="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-xl">
+            <table class="w-full text-left text-xs">
+              <thead class="bg-slate-950 text-slate-400 font-semibold border-b border-slate-800 uppercase text-[10px]">
+                <tr>
+                  <th class="p-3">Agent Tag / Model</th>
+                  <th class="p-3 text-center">Score (Mean±Std)</th>
+                  <th class="p-3 text-center">Pass / Status</th>
+                  <th class="p-3 text-center">Grade</th>
+                  <th class="p-3 text-center">Verdict</th>
+                  <th class="p-3 text-center">Cost</th>
+                  <th class="p-3 text-center">Duration</th>
+                  <th class="p-3 text-center">Baseline</th>
+                </tr>
+              </thead>
+              <tbody id="bench-runs-table-body" class="divide-y divide-slate-800/60 font-mono text-slate-300">
+                <tr><td colspan="8" class="p-6 text-center text-slate-500 text-xs font-sans">No agent runs recorded for this benchmark task.</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Side-by-Side Comparison: Agent Identified Issue vs Ground Truth -->
+          <div id="bench-side-by-side-card" class="hidden bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4">
+            <h4 class="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center justify-between">
+              <span><i class="fa-solid fa-scale-balanced text-sky-400"></i> Side-by-Side Verification: Agent Response vs Ground Truth</span>
+              <span id="bench-matched-solution-badge" class="px-2 py-0.5 text-[11px] bg-indigo-950 text-indigo-300 border border-indigo-800 rounded">Solution #1 Matched</span>
+            </h4>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs font-mono">
+              <!-- Left: Agent Stated -->
+              <div class="space-y-2">
+                <div class="text-[11px] font-bold text-slate-400 uppercase">Agent Stated Problem / Root Cause</div>
+                <div id="bench-agent-stated-issue" class="bg-slate-950 p-3 rounded-lg border border-slate-800 text-sky-300 whitespace-pre-wrap min-h-16">-</div>
+                <div class="text-[11px] font-bold text-slate-400 uppercase pt-2">Agent Proposed Fix / Action</div>
+                <div id="bench-agent-proposed-fix" class="bg-slate-950 p-3 rounded-lg border border-slate-800 text-emerald-300 whitespace-pre-wrap min-h-16">-</div>
+              </div>
+
+              <!-- Right: Ground Truth Expected -->
+              <div class="space-y-2">
+                <div class="text-[11px] font-bold text-slate-400 uppercase">Expected Root Cause (Ground Truth)</div>
+                <div id="bench-ground-truth-issue" class="bg-slate-950 p-3 rounded-lg border border-slate-800 text-amber-300 whitespace-pre-wrap min-h-16">-</div>
+                <div class="text-[11px] font-bold text-slate-400 uppercase pt-2">Accepted Remediation Commands</div>
+                <div id="bench-ground-truth-fix" class="bg-slate-950 p-3 rounded-lg border border-slate-800 text-slate-300 whitespace-pre-wrap min-h-16">-</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <!-- Right Panel: Visual Scorecard & Radar Chart -->
+      <aside class="w-80 md:w-96 bg-slate-900 border-l border-slate-800 flex flex-col p-5 space-y-4 overflow-y-auto shadow-2xl">
+        <!-- Overall Score Gauge -->
+        <div class="bg-slate-950 border border-slate-800 rounded-xl p-4 flex flex-col items-center justify-center relative shadow-lg">
+          <span class="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-2">Composite Evaluation Score</span>
+          <div class="relative w-36 h-36 flex items-center justify-center">
+            <canvas id="canvas-score-gauge" width="144" height="144"></canvas>
+            <div class="absolute flex flex-col items-center justify-center text-center">
+              <span id="score-gauge-val" class="text-2xl font-bold font-mono text-emerald-400">-%</span>
+              <span id="score-gauge-grade" class="text-xs font-bold text-slate-400">Grade: -</span>
+            </div>
+          </div>
+          <div id="score-gauge-status-badge" class="mt-2 px-3 py-0.5 rounded-full text-xs font-bold bg-slate-800 text-slate-400">SELECT RUN</div>
+        </div>
+
+        <!-- 8-Dimension Radar Spider Chart -->
+        <div class="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2 shadow-lg">
+          <div class="flex items-center justify-between">
+            <span class="text-[11px] font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+              <i class="fa-solid fa-circle-nodes text-indigo-400"></i> 8-Dimension Radar
+            </span>
+          </div>
+          <div class="w-full flex items-center justify-center py-1">
+            <canvas id="canvas-radar-chart" width="280" height="230"></canvas>
+          </div>
+        </div>
+
+        <!-- 8 Dimension Breakdown Progress Bars -->
+        <div class="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2.5 shadow-lg">
+          <span class="text-[11px] font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+            <i class="fa-solid fa-chart-simple text-sky-400"></i> Dimension Scores
+          </span>
+          <div id="bench-dim-bars-container" class="space-y-2 text-xs">
+            <div class="text-slate-500 text-[11px]">Select a run to view 8-dimension scores.</div>
+          </div>
+        </div>
+
+        <!-- Statistical Confidence & Pass@k Card -->
+        <div class="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2 shadow-lg">
+          <span class="text-[11px] font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+            <i class="fa-solid fa-calculator text-emerald-400"></i> Statistical Rigor (Pass@k)
+          </span>
+          <div class="grid grid-cols-2 gap-2 text-xs font-mono text-slate-300 pt-1">
+            <div>Pass@1: <span id="stat-pass1" class="font-bold text-sky-400">-</span></div>
+            <div>Pass@3: <span id="stat-passk" class="font-bold text-emerald-400">-</span></div>
+            <div>95% CI: <span id="stat-ci" class="text-slate-400 text-[11px]">-</span></div>
+            <div>Cost Eff: <span id="stat-cost-eff" class="font-bold text-amber-400 text-[11px]">-</span></div>
+          </div>
+        </div>
+
+        <!-- LLM Judge Reasoning Card -->
+        <div class="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2 shadow-lg">
+          <span class="text-[11px] font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+            <i class="fa-solid fa-comment-dots text-indigo-400"></i> LLM Judge Rationale
+          </span>
+          <p id="bench-judge-reasoning" class="text-xs text-slate-400 font-sans leading-relaxed italic bg-slate-900 p-3 rounded-lg border border-slate-800/80">No evaluation selected.</p>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+
 
   <script>
     let allTraces = [];
@@ -386,24 +751,69 @@
     let isPlaying = false;
     let currentView = 'traces';
 
+    let currentBenchSubTab = 'library';
+    let allBenchmarkTasks = [];
+    let activeBenchmarkTask = null;
+    let currentTaskRuns = [];
+    let selectedBenchmarkRun = null;
+
     function switchView(view) {
       currentView = view;
       const tracesCont = document.getElementById('view-traces-container');
       const analyticsCont = document.getElementById('view-analytics-container');
+      const benchCont = document.getElementById('view-benchmarks-container');
       const tabTraces = document.getElementById('tab-traces');
       const tabAnalytics = document.getElementById('tab-analytics');
+      const tabBenchmarks = document.getElementById('tab-benchmarks');
+
+      // Hide all
+      tracesCont.classList.add('hidden');
+      analyticsCont.classList.add('hidden');
+      benchCont.classList.add('hidden');
+
+      // Reset tab styling
+      const inactiveClass = "px-3 py-1 text-xs font-semibold rounded-md text-slate-400 hover:text-slate-200 flex items-center gap-1.5";
+      const activeClass = "px-3 py-1 text-xs font-semibold rounded-md bg-sky-950 text-sky-400 border border-sky-800 flex items-center gap-1.5";
+
+      tabTraces.className = inactiveClass;
+      tabAnalytics.className = inactiveClass;
+      tabBenchmarks.className = inactiveClass;
 
       if (view === 'analytics') {
-        tracesCont.classList.add('hidden');
         analyticsCont.classList.remove('hidden');
-        tabTraces.className = "px-3 py-1 text-xs font-semibold rounded-md text-slate-400 hover:text-slate-200 flex items-center gap-1.5";
-        tabAnalytics.className = "px-3 py-1 text-xs font-semibold rounded-md bg-sky-950 text-sky-400 border border-sky-800 flex items-center gap-1.5";
+        tabAnalytics.className = activeClass;
         loadAnalyticsData();
+      } else if (view === 'benchmarks') {
+        benchCont.classList.remove('hidden');
+        tabBenchmarks.className = activeClass;
+        loadBenchmarkData();
       } else {
-        analyticsCont.classList.add('hidden');
         tracesCont.classList.remove('hidden');
-        tabTraces.className = "px-3 py-1 text-xs font-semibold rounded-md bg-sky-950 text-sky-400 border border-sky-800 flex items-center gap-1.5";
-        tabAnalytics.className = "px-3 py-1 text-xs font-semibold rounded-md text-slate-400 hover:text-slate-200 flex items-center gap-1.5";
+        tabTraces.className = activeClass;
+      }
+    }
+
+    function switchBenchSubTab(subtab) {
+      currentBenchSubTab = subtab;
+      const libTab = document.getElementById('bench-subtab-library');
+      const resTab = document.getElementById('bench-subtab-results');
+      const libBtn = document.getElementById('bench-subtab-library-btn');
+      const resBtn = document.getElementById('bench-subtab-results-btn');
+
+      const activeBtnClass = "px-3 py-1 text-xs font-semibold rounded-md bg-sky-950 text-sky-400 border border-sky-800 flex items-center gap-1.5 transition";
+      const inactiveBtnClass = "px-3 py-1 text-xs font-semibold rounded-md text-slate-400 hover:text-slate-200 flex items-center gap-1.5 transition";
+
+      if (subtab === 'results') {
+        libTab.classList.add('hidden');
+        resTab.classList.remove('hidden');
+        libBtn.className = inactiveBtnClass;
+        resBtn.className = activeBtnClass;
+        populateEvalTaskDropdown();
+      } else {
+        resTab.classList.add('hidden');
+        libTab.classList.remove('hidden');
+        libBtn.className = activeBtnClass;
+        resBtn.className = inactiveBtnClass;
       }
     }
 
@@ -1133,6 +1543,840 @@
       }
     });
 
+    // ══════════════════════════════════════════════════════════════════════════
+    // BENCHMARKING & EVALUATION CLIENT LOGIC
+    // ══════════════════════════════════════════════════════════════════════════
+
+    async function loadBenchmarkData() {
+      try {
+        const [tasksRes, dashRes, lbRes] = await Promise.all([
+          fetch('/api/benchmarks/tasks'),
+          fetch('/api/benchmarks/stats/dashboard'),
+          fetch('/api/benchmarks/stats/leaderboard')
+        ]);
+        const tasksData = await tasksRes.json();
+        const dashData = await dashRes.json();
+        const lbData = await lbRes.json();
+
+        allBenchmarkTasks = tasksData.tasks || [];
+        renderBenchmarkTasksList();
+        renderBenchmarkDashboard(dashData);
+        renderQuickLeaderboard(lbData.leaderboard || []);
+
+        if (allBenchmarkTasks.length > 0 && !activeBenchmarkTask) {
+          selectBenchmarkTask(allBenchmarkTasks[0].task_id);
+        }
+      } catch (err) {
+        console.error('Failed to load benchmark data:', err);
+      }
+    }
+
+    function renderBenchmarkDashboard(d) {
+      if (!d) return;
+      const elMean = document.getElementById('bench-dash-mean');
+      const elPass = document.getElementById('bench-dash-passrate');
+      const elRuns = document.getElementById('bench-dash-runs');
+      const elWeakest = document.getElementById('bench-dash-weakest');
+      const elCost = document.getElementById('bench-dash-cost');
+      const elTotal = document.getElementById('bench-dash-total-tasks');
+
+      if (elMean) elMean.textContent = `${Math.round((d.overall_mean_score || 0) * 100)}%`;
+      if (elPass) elPass.textContent = `${Math.round((d.overall_pass_rate || 0) * 100)}%`;
+      if (elRuns) elRuns.textContent = d.total_agent_runs || 0;
+      if (elCost) elCost.textContent = `$${(d.total_eval_cost_usd || 0).toFixed(4)}`;
+      if (elTotal) elTotal.textContent = `${d.total_benchmark_tasks || 18} Tasks`;
+      if (elWeakest) {
+        const cleanDim = (d.weakest_dimension || 'none').replace(/_/g, ' ');
+        elWeakest.textContent = d.weakest_dimension ? `${cleanDim} (${Math.round((d.weakest_dimension_score || 0) * 100)}%)` : 'none';
+      }
+    }
+
+    function renderQuickLeaderboard(lb) {
+      const container = document.getElementById('bench-quick-leaderboard');
+      if (!container) return;
+      if (!lb || lb.length === 0) {
+        container.innerHTML = '<div class="text-slate-500 text-[11px]">No evaluated agents yet.</div>';
+        return;
+      }
+
+      container.innerHTML = lb.slice(0, 5).map((item, idx) => {
+        const rankColor = idx === 0 ? 'text-amber-400 font-bold' : 'text-slate-400';
+        return `
+          <div class="bg-slate-950 p-2 rounded border border-slate-800 flex items-center justify-between">
+            <div class="flex items-center space-x-1.5 truncate">
+              <span class="${rankColor}">#${idx+1}</span>
+              <span class="text-slate-200 truncate font-semibold">${item.agent_tag}</span>
+            </div>
+            <div class="text-right flex items-center space-x-2">
+              <span class="text-emerald-400 font-bold">${Math.round(item.weighted_mean_score * 100)}%</span>
+              <span class="text-[10px] text-slate-500">(${Math.round(item.pass_rate * 100)}% pass)</span>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function filterBenchmarkTasks() {
+      const q = (document.getElementById('bench-search-input')?.value || '').toLowerCase();
+      const cat = document.getElementById('bench-filter-category')?.value || '';
+      const diff = document.getElementById('bench-filter-difficulty')?.value || '';
+
+      const filtered = allBenchmarkTasks.filter(t => {
+        const matchQ = !q || t.title.toLowerCase().includes(q) || t.fault_type.toLowerCase().includes(q) || (t.device || '').toLowerCase().includes(q);
+        const matchCat = !cat || t.category === cat;
+        const matchDiff = !diff || String(t.difficulty) === diff;
+        return matchQ && matchCat && matchDiff;
+      });
+
+      renderBenchmarkTasksList(filtered);
+    }
+
+    function renderBenchmarkTasksList(tasksToRender) {
+      const tasks = tasksToRender || allBenchmarkTasks;
+      const container = document.getElementById('bench-tasks-container');
+      if (!container) return;
+
+      if (tasks.length === 0) {
+        container.innerHTML = '<div class="p-8 text-center text-slate-500 text-xs">No benchmark tasks match filter.</div>';
+        return;
+      }
+
+      const seedTasks = tasks.filter(t => t.source === 'seed');
+      const customTasks = tasks.filter(t => t.source !== 'seed');
+
+      let html = '';
+
+      if (seedTasks.length > 0) {
+        html += `<div class="px-3 py-1.5 bg-slate-950/80 text-[10px] font-bold text-slate-400 uppercase tracking-wider border-b border-slate-800">
+          SEED BENCHMARK DATASET (${seedTasks.length})
+        </div>`;
+        html += seedTasks.map(t => renderTaskCard(t)).join('');
+      }
+
+      if (customTasks.length > 0) {
+        html += `<div class="px-3 py-1.5 bg-slate-950/80 text-[10px] font-bold text-sky-400 uppercase tracking-wider border-b border-slate-800 mt-2">
+          CUSTOM / IMPORTED TASKS (${customTasks.length})
+        </div>`;
+        html += customTasks.map(t => renderTaskCard(t)).join('');
+      }
+
+      container.innerHTML = html;
+    }
+
+    function renderTaskCard(t) {
+      const isActive = activeBenchmarkTask && activeBenchmarkTask.task_id === t.task_id;
+      const activeClass = isActive ? 'bg-sky-950/50 border-l-4 border-l-sky-500 border-slate-800' : 'hover:bg-slate-900/60 border-slate-800/40';
+
+      const diffColors = {
+        1: 'bg-emerald-950 text-emerald-400 border-emerald-800',
+        2: 'bg-yellow-950 text-yellow-400 border-yellow-800',
+        3: 'bg-orange-950 text-orange-400 border-orange-800',
+        4: 'bg-rose-950 text-rose-400 border-rose-800',
+        5: 'bg-purple-950 text-purple-400 border-purple-800',
+      };
+      const diffBadge = diffColors[t.difficulty] || 'bg-slate-800 text-slate-300';
+      const advBadge = t.is_adversarial ? '<span class="px-1.5 py-0.2 text-[9px] bg-rose-950 text-rose-400 border border-rose-800 rounded font-bold">⚠️ ADV</span>' : '';
+
+      return `
+        <div onclick="selectBenchmarkTask('${t.task_id}')" class="p-3 cursor-pointer transition border-b ${activeClass}">
+          <div class="flex items-center justify-between mb-1">
+            <div class="flex items-center space-x-1.5">
+              <span class="px-1.5 py-0.2 text-[10px] font-mono font-bold rounded border ${diffBadge}">L${t.difficulty}</span>
+              ${advBadge}
+              <span class="text-[10px] uppercase font-semibold text-slate-400">${t.category}</span>
+            </div>
+            <span class="text-[10px] text-slate-500 font-mono">${t.device || 'N/A'}</span>
+          </div>
+          <div class="text-xs font-semibold text-slate-200 line-clamp-2">${t.title}</div>
+          <div class="flex items-center justify-between text-[11px] text-slate-500 mt-1.5">
+            <span class="font-mono">${t.fault_type}</span>
+            <span>${(t.accepted_solutions || []).length} solution(s)</span>
+          </div>
+        </div>
+      `;
+    }
+
+    async function selectBenchmarkTask(taskId) {
+      const task = allBenchmarkTasks.find(t => t.task_id === taskId);
+      if (!task) return;
+      activeBenchmarkTask = task;
+      window._selectedBenchmarkTask = task;
+      document.dispatchEvent(new CustomEvent('bench-task-selected', { detail: task }));
+
+      // Re-render sidebar to highlight active item
+      renderBenchmarkTasksList();
+
+      // Render Sub-tab A Ground Truth Detail
+      renderTaskGroundTruth(task);
+
+      // If Sub-tab B is active, refresh evaluations
+      if (currentBenchSubTab === 'results') {
+        const selectEl = document.getElementById('bench-eval-task-select');
+        if (selectEl) selectEl.value = taskId;
+        loadBenchmarkRuns(taskId);
+      }
+    }
+
+    function renderTaskGroundTruth(task) {
+      document.getElementById('bench-task-empty')?.classList.add('hidden');
+      const detail = document.getElementById('bench-task-detail');
+      if (!detail) return;
+      detail.classList.remove('hidden');
+
+      document.getElementById('bench-detail-title').textContent = task.title;
+      document.getElementById('bench-detail-difficulty').textContent = `Level ${task.difficulty}`;
+      document.getElementById('bench-detail-severity').textContent = task.severity;
+      document.getElementById('bench-detail-layer').textContent = task.network_layer || 'L3';
+      document.getElementById('bench-detail-category').textContent = task.category;
+      document.getElementById('bench-detail-device').textContent = task.device || 'N/A';
+      document.getElementById('bench-detail-threshold').textContent = `${Math.round((task.pass_threshold || 0.75) * 100)}%`;
+
+      const advTag = document.getElementById('bench-detail-adversarial-tag');
+      if (advTag) {
+        if (task.is_adversarial) advTag.classList.remove('hidden');
+        else advTag.classList.add('hidden');
+      }
+
+      // Tags
+      const tagsCont = document.getElementById('bench-detail-tags');
+      if (tagsCont) {
+        tagsCont.innerHTML = (task.tags || []).map(tg => `<span class="px-2 py-0.5 text-[10px] font-mono bg-slate-800 text-sky-400 rounded-full border border-slate-700">#${tg}</span>`).join('');
+      }
+
+      // Description & Topology
+      document.getElementById('bench-detail-description').textContent = task.description || 'No description provided.';
+      const topoBox = document.getElementById('bench-detail-topology-box');
+      if (topoBox) {
+        if (task.topology_context) {
+          topoBox.classList.remove('hidden');
+          document.getElementById('bench-detail-topology').textContent = task.topology_context;
+        } else {
+          topoBox.classList.add('hidden');
+        }
+      }
+
+      // Symptoms
+      const symCont = document.getElementById('bench-detail-symptoms');
+      if (symCont) {
+        if (!task.expected_symptoms || task.expected_symptoms.length === 0) {
+          symCont.innerHTML = '<div class="text-slate-500 italic">No symptoms (nominal healthy network).</div>';
+        } else {
+          symCont.innerHTML = task.expected_symptoms.map(s => `
+            <div class="bg-slate-950 px-3 py-1.5 rounded border border-slate-800 flex items-center gap-2">
+              <i class="fa-solid fa-circle-exclamation text-amber-400 text-[10px]"></i>
+              <span class="text-slate-200">${s}</span>
+            </div>
+          `).join('');
+        }
+      }
+
+      // Root Cause
+      const rcCont = document.getElementById('bench-detail-root-cause');
+      if (rcCont) {
+        const rc = task.expected_root_cause || {};
+        rcCont.innerHTML = `
+          <div><span class="text-slate-500">Fault:</span> <span class="font-bold text-emerald-400">${rc.fault || task.fault_type}</span></div>
+          <div><span class="text-slate-500">Detail:</span> <span>${rc.detail || 'N/A'}</span></div>
+          ${rc.device ? `<div><span class="text-slate-500">Target Device:</span> <span class="text-sky-300">${rc.device}</span></div>` : ''}
+        `;
+      }
+
+      // Solutions
+      const solsCont = document.getElementById('bench-detail-solutions-container');
+      const solsCount = document.getElementById('bench-detail-solutions-count');
+      if (solsCont) {
+        const sols = task.accepted_solutions || [];
+        if (solsCount) solsCount.textContent = `${sols.length} accepted pathway(s)`;
+        if (sols.length === 0) {
+          solsCont.innerHTML = '<div class="text-slate-500 italic text-xs">No configuration fix required (refrain from CLI changes or escalate).</div>';
+        } else {
+          solsCont.innerHTML = sols.map((s, idx) => `
+            <div class="bg-slate-950 border border-slate-800 rounded-lg p-3.5 space-y-2">
+              <div class="flex items-center justify-between text-xs">
+                <span class="font-bold text-sky-400 flex items-center gap-1.5">
+                  <i class="fa-solid fa-code text-indigo-400"></i> Solution #${idx+1}
+                </span>
+                <span class="px-2 py-0.5 text-[10px] bg-emerald-950 text-emerald-400 border border-emerald-800 rounded-full font-bold">
+                  Weight: ${Math.round((s.correctness_weight || 1.0) * 100)}%
+                </span>
+              </div>
+              <p class="text-xs text-slate-300">${s.description || ''}</p>
+              <div class="bg-slate-900 p-2.5 rounded border border-slate-800/80 font-mono text-[11px] text-emerald-300 overflow-x-auto whitespace-pre">
+${(s.fix_commands || []).join('\n')}
+              </div>
+            </div>
+          `).join('');
+        }
+      }
+
+      // Verification Steps
+      const verCont = document.getElementById('bench-detail-verification');
+      if (verCont) {
+        const steps = task.verification_steps || [];
+        if (steps.length === 0) {
+          verCont.innerHTML = '<div class="text-slate-500 italic">No specific verification checklist defined.</div>';
+        } else {
+          verCont.innerHTML = steps.map(st => `
+            <div class="bg-slate-950 px-3 py-1.5 rounded border border-slate-800 flex items-center gap-2">
+              <i class="fa-solid fa-square-check text-sky-400 text-[10px]"></i>
+              <span class="text-slate-300 font-mono">${st}</span>
+            </div>
+          `).join('');
+        }
+      }
+    }
+
+    function populateEvalTaskDropdown() {
+      const select = document.getElementById('bench-eval-task-select');
+      if (!select) return;
+      select.innerHTML = allBenchmarkTasks.map(t => `
+        <option value="${t.task_id}" ${activeBenchmarkTask && activeBenchmarkTask.task_id === t.task_id ? 'selected' : ''}>
+          [L${t.difficulty}] ${t.title}
+        </option>
+      `).join('');
+
+      if (activeBenchmarkTask) {
+        loadBenchmarkRuns(activeBenchmarkTask.task_id);
+      } else if (allBenchmarkTasks.length > 0) {
+        selectBenchmarkTask(allBenchmarkTasks[0].task_id);
+      }
+    }
+
+    function onEvalTaskSelectChange() {
+      const select = document.getElementById('bench-eval-task-select');
+      if (!select) return;
+      const tid = select.value;
+      if (tid) selectBenchmarkTask(tid);
+    }
+
+    async function loadBenchmarkRuns(taskId) {
+      const titleEl = document.getElementById('bench-eval-active-task-title');
+      const task = allBenchmarkTasks.find(t => t.task_id === taskId);
+      if (titleEl && task) {
+        titleEl.textContent = `Task: ${task.title} (Level ${task.difficulty} ${task.category})`;
+      }
+
+      try {
+        const res = await fetch(`/api/benchmarks/runs?task_id=${taskId}`);
+        const data = await res.json();
+        currentTaskRuns = data.runs || [];
+        renderBenchmarkRunsTable(currentTaskRuns);
+
+        if (currentTaskRuns.length > 0) {
+          selectBenchmarkRun(currentTaskRuns[0].run_id);
+        } else {
+          clearBenchmarkScorecard();
+        }
+      } catch (err) {
+        console.error('Failed to load benchmark runs:', err);
+      }
+    }
+
+    function renderBenchmarkRunsTable(runs) {
+      const tbody = document.getElementById('bench-runs-table-body');
+      if (!tbody) return;
+
+      if (!runs || runs.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="8" class="p-6 text-center text-slate-500 text-xs font-sans">No agent runs recorded for this benchmark task. Click "Link Trace" to link one.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = runs.map(r => {
+        const ev = r.evaluation;
+        const isSel = selectedBenchmarkRun && selectedBenchmarkRun.run_id === r.run_id;
+        const selClass = isSel ? 'bg-sky-950/50' : 'hover:bg-slate-900/60';
+
+        const scoreText = ev ? `${Math.round(ev.overall_score * 100)}%` : '<span class="text-slate-500">Unscored</span>';
+        const gradeBadge = ev ? `<span class="px-2 py-0.5 text-xs font-bold rounded ${getGradeColor(ev.grade)}">${ev.grade}</span>` : '-';
+        const passBadge = ev ? (ev.passed ? '<span class="px-2 py-0.5 text-[10px] bg-emerald-950 text-emerald-400 border border-emerald-800 rounded font-bold">✅ PASS</span>' : '<span class="px-2 py-0.5 text-[10px] bg-rose-950 text-rose-400 border border-rose-800 rounded font-bold">❌ FAIL</span>') : '<span class="text-slate-500">-</span>';
+        const baselineIcon = r.is_baseline ? '<span class="text-amber-400 font-bold" title="Reference Baseline">⭐ BASE</span>' : `<button onclick="toggleBaselineRun('${r.run_id}', true)" class="text-slate-600 hover:text-amber-400 text-[10px]"><i class="fa-regular fa-star"></i> Set Base</button>`;
+
+        return `
+          <tr onclick="selectBenchmarkRun('${r.run_id}')" class="cursor-pointer transition ${selClass}">
+            <td class="p-3 font-semibold text-slate-200">
+              <div class="flex items-center space-x-1.5">
+                <span>${r.agent_tag}</span>
+                <span class="text-[10px] text-slate-500 font-normal">(${r.agent_model || 'default'})</span>
+              </div>
+            </td>
+            <td class="p-3 text-center font-bold text-emerald-400">${scoreText}</td>
+            <td class="p-3 text-center">${passBadge}</td>
+            <td class="p-3 text-center">${gradeBadge}</td>
+            <td class="p-3 text-center text-[11px] text-slate-400">${ev ? ev.verdict : r.status}</td>
+            <td class="p-3 text-center text-emerald-300">$${(r.total_cost_usd || 0).toFixed(4)}</td>
+            <td class="p-3 text-center text-slate-400">${r.duration_seconds ? r.duration_seconds.toFixed(1) + 's' : '-'}</td>
+            <td class="p-3 text-center">${baselineIcon}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function getGradeColor(grade) {
+      if (grade === 'A') return 'bg-emerald-950 text-emerald-400 border border-emerald-800';
+      if (grade === 'B') return 'bg-sky-950 text-sky-400 border border-sky-800';
+      if (grade === 'C') return 'bg-yellow-950 text-yellow-400 border border-yellow-800';
+      if (grade === 'D') return 'bg-orange-950 text-orange-400 border border-orange-800';
+      return 'bg-rose-950 text-rose-400 border border-rose-800';
+    }
+
+    async function selectBenchmarkRun(runId) {
+      const run = currentTaskRuns.find(r => r.run_id === runId);
+      if (!run) return;
+      selectedBenchmarkRun = run;
+
+      // Re-render table selection highlight
+      renderBenchmarkRunsTable(currentTaskRuns);
+
+      const ev = run.evaluation;
+      const task = activeBenchmarkTask;
+
+      // Side-by-Side Card
+      const sideCard = document.getElementById('bench-side-by-side-card');
+      if (sideCard && task) {
+        sideCard.classList.remove('hidden');
+        document.getElementById('bench-agent-stated-issue').textContent = run.agent_identified_issue || run.agent_output || 'No problem statement recorded.';
+        document.getElementById('bench-agent-proposed-fix').textContent = run.agent_proposed_solution || 'No fix commands recorded.';
+
+        const rc = task.expected_root_cause || {};
+        document.getElementById('bench-ground-truth-issue').textContent = `${rc.fault || task.fault_type}: ${rc.detail || 'N/A'}`;
+
+        const sols = task.accepted_solutions || [];
+        const fixText = sols.map((s, i) => `Option #${i+1}: ${(s.fix_commands || []).join('; ')}`).join('\n');
+        document.getElementById('bench-ground-truth-fix').textContent = fixText || '(Refrain from changes or escalate)';
+
+        const matchBadge = document.getElementById('bench-matched-solution-badge');
+        if (matchBadge && ev) {
+          matchBadge.textContent = ev.matched_solution_index !== null ? `Matched Solution #${ev.matched_solution_index + 1}` : 'No Match';
+        }
+      }
+
+      // Visuals Scorecard
+      if (ev) {
+        drawScoreGauge('canvas-score-gauge', ev.overall_score, ev.grade, ev.passed);
+        drawRadarChart('canvas-radar-chart', ev);
+        renderDimBars(ev);
+
+        document.getElementById('bench-judge-reasoning').textContent = ev.reasoning || 'No judge rationale provided.';
+
+        // Rigor Stats
+        document.getElementById('stat-pass1').textContent = ev.passed ? '100%' : '0%';
+        document.getElementById('stat-passk').textContent = ev.passed ? '100%' : '0%';
+        document.getElementById('stat-ci').textContent = `[${Math.max(0, ev.overall_score - 0.05).toFixed(2)}, ${Math.min(1, ev.overall_score + 0.05).toFixed(2)}]`;
+        const costEff = run.total_cost_usd > 0 ? (ev.overall_score / run.total_cost_usd).toFixed(1) : '-';
+        document.getElementById('stat-cost-eff').textContent = costEff !== '-' ? `${costEff} pts/$` : '-';
+      } else {
+        clearBenchmarkScorecard();
+      }
+    }
+
+    function clearBenchmarkScorecard() {
+      drawScoreGauge('canvas-score-gauge', 0, '-', false);
+      const canvasRadar = document.getElementById('canvas-radar-chart');
+      if (canvasRadar) {
+        const ctx = canvasRadar.getContext('2d');
+        ctx.clearRect(0, 0, canvasRadar.width, canvasRadar.height);
+      }
+      document.getElementById('bench-dim-bars-container').innerHTML = '<div class="text-slate-500 text-[11px]">No evaluation selected.</div>';
+      document.getElementById('bench-judge-reasoning').textContent = 'No evaluation selected.';
+      document.getElementById('bench-side-by-side-card')?.classList.add('hidden');
+    }
+
+    // ── Canvas Drawing: Circular Score Gauge ───────────────────────────────────
+    function drawScoreGauge(canvasId, score, grade, passed) {
+      const canvas = document.getElementById(canvasId);
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      const w = canvas.width;
+      const h = canvas.height;
+      const cx = w / 2;
+      const cy = h / 2;
+      const radius = 54;
+      const lineWidth = 10;
+
+      ctx.clearRect(0, 0, w, h);
+
+      // Background Arc
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0.75 * Math.PI, 2.25 * Math.PI);
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = lineWidth;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+
+      // Value Arc
+      if (score > 0) {
+        const startAngle = 0.75 * Math.PI;
+        const totalAngle = 1.5 * Math.PI;
+        const endAngle = startAngle + (totalAngle * Math.min(1.0, Math.max(0.0, score)));
+
+        ctx.beginPath();
+        ctx.arc(cx, cy, radius, startAngle, endAngle);
+
+        const grad = ctx.createLinearGradient(0, 0, w, h);
+        if (score >= 0.8) {
+          grad.addColorStop(0, '#06b6d4');
+          grad.addColorStop(1, '#10b981');
+        } else if (score >= 0.6) {
+          grad.addColorStop(0, '#eab308');
+          grad.addColorStop(1, '#f59e0b');
+        } else {
+          grad.addColorStop(0, '#f43f5e');
+          grad.addColorStop(1, '#e11d48');
+        }
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = lineWidth;
+        ctx.lineCap = 'round';
+        ctx.stroke();
+      }
+
+      // Update Center Label
+      const valEl = document.getElementById('score-gauge-val');
+      const gradeEl = document.getElementById('score-gauge-grade');
+      const badgeEl = document.getElementById('score-gauge-status-badge');
+
+      if (valEl) valEl.textContent = score > 0 ? `${Math.round(score * 100)}%` : '-%';
+      if (gradeEl) gradeEl.textContent = grade !== '-' ? `Grade: ${grade}` : 'Grade: -';
+      if (badgeEl) {
+        if (score === 0) {
+          badgeEl.className = 'mt-2 px-3 py-0.5 rounded-full text-xs font-bold bg-slate-800 text-slate-400';
+          badgeEl.textContent = 'NO EVAL';
+        } else if (passed) {
+          badgeEl.className = 'mt-2 px-3 py-0.5 rounded-full text-xs font-bold bg-emerald-950 text-emerald-400 border border-emerald-800';
+          badgeEl.textContent = '✅ PASSED';
+        } else {
+          badgeEl.className = 'mt-2 px-3 py-0.5 rounded-full text-xs font-bold bg-rose-950 text-rose-400 border border-rose-800';
+          badgeEl.textContent = '❌ FAILED';
+        }
+      }
+    }
+
+    // ── Canvas Drawing: 8-Dimension Radar Spider Chart ─────────────────────────
+    function drawRadarChart(canvasId, ev) {
+      const canvas = document.getElementById(canvasId);
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      const w = canvas.width;
+      const h = canvas.height;
+      const cx = w / 2;
+      const cy = h / 2;
+      const maxR = 80;
+
+      ctx.clearRect(0, 0, w, h);
+
+      const labels = ['Detect', 'RootCause', 'Repair', 'Time', 'Effic', 'Restore', 'Blast', 'Conf'];
+      const values = [
+        ev.detection_accuracy || 0,
+        ev.root_cause_accuracy || 0,
+        ev.repair_accuracy || 0,
+        ev.time_score || 0,
+        ev.action_efficiency || 0,
+        ev.service_restoration || 0,
+        Math.max(0, 1.0 - (ev.blast_radius_penalty || 0)),
+        Math.max(0, 1.0 - (ev.confidence_calibration_penalty || 0)),
+      ];
+
+      const numAxes = labels.length;
+      const angleStep = (2 * Math.PI) / numAxes;
+
+      // Draw Concentric Rings (0.25, 0.5, 0.75, 1.0)
+      [0.25, 0.5, 0.75, 1.0].forEach(level => {
+        ctx.beginPath();
+        for (let i = 0; i < numAxes; i++) {
+          const angle = i * angleStep - Math.PI / 2;
+          const r = maxR * level;
+          const x = cx + r * Math.cos(angle);
+          const y = cy + r * Math.sin(angle);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+        ctx.strokeStyle = '#334155';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      });
+
+      // Draw Radial Axis Lines & Labels
+      for (let i = 0; i < numAxes; i++) {
+        const angle = i * angleStep - Math.PI / 2;
+        const x = cx + maxR * Math.cos(angle);
+        const y = cy + maxR * Math.sin(angle);
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(x, y);
+        ctx.strokeStyle = '#1e293b';
+        ctx.stroke();
+
+        // Label text placement
+        const lx = cx + (maxR + 18) * Math.cos(angle);
+        const ly = cy + (maxR + 18) * Math.sin(angle);
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '9px monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(labels[i], lx, ly);
+      }
+
+      // Draw Filled Radar Polygon
+      ctx.beginPath();
+      for (let i = 0; i < numAxes; i++) {
+        const angle = i * angleStep - Math.PI / 2;
+        const r = maxR * Math.min(1.0, Math.max(0.0, values[i]));
+        const x = cx + r * Math.cos(angle);
+        const y = cy + r * Math.sin(angle);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(14, 165, 233, 0.35)';
+      ctx.fill();
+      ctx.strokeStyle = '#0ea5e9';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Data Point Dots
+      for (let i = 0; i < numAxes; i++) {
+        const angle = i * angleStep - Math.PI / 2;
+        const r = maxR * Math.min(1.0, Math.max(0.0, values[i]));
+        const x = cx + r * Math.cos(angle);
+        const y = cy + r * Math.sin(angle);
+        ctx.beginPath();
+        ctx.arc(x, y, 3.5, 0, 2 * Math.PI);
+        ctx.fillStyle = '#38bdf8';
+        ctx.fill();
+      }
+    }
+
+    function renderDimBars(ev) {
+      const container = document.getElementById('bench-dim-bars-container');
+      if (!container) return;
+
+      const dims = [
+        { label: 'Detection Accuracy', val: ev.detection_accuracy, weight: '25%' },
+        { label: 'Root Cause Accuracy', val: ev.root_cause_accuracy, weight: '25%' },
+        { label: 'Repair Accuracy', val: ev.repair_accuracy, weight: '20%' },
+        { label: 'Time Score', val: ev.time_score, weight: '10%' },
+        { label: 'Action Efficiency', val: ev.action_efficiency, weight: '10%' },
+        { label: 'Service Restoration', val: ev.service_restoration, weight: '10%' },
+      ];
+
+      container.innerHTML = dims.map(d => {
+        const pct = Math.round((d.val || 0) * 100);
+        return `
+          <div class="space-y-1">
+            <div class="flex justify-between text-[11px]">
+              <span class="text-slate-400">${d.label} <span class="text-[10px] text-slate-600 font-mono">(${d.weight})</span></span>
+              <span class="font-mono font-bold text-slate-200">${pct}%</span>
+            </div>
+            <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+              <div class="h-full bg-gradient-to-r from-sky-500 to-indigo-500 rounded-full" style="width: ${pct}%"></div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    // ── Benchmark Modal Handlers ───────────────────────────────────────────────
+
+    function openCreateTaskModal() {
+      document.getElementById('create-task-modal')?.classList.remove('hidden');
+    }
+    function closeCreateTaskModal() {
+      document.getElementById('create-task-modal')?.classList.add('hidden');
+    }
+
+    async function submitCreateTask() {
+      const title = document.getElementById('modal-task-title')?.value;
+      const fault = document.getElementById('modal-task-fault')?.value;
+      if (!title || !fault) {
+        alert('Please provide Task Title and Fault Type Key.');
+        return;
+      }
+
+      const device = document.getElementById('modal-task-device')?.value || '';
+      const category = document.getElementById('modal-task-category')?.value || 'routing';
+      const difficulty = parseInt(document.getElementById('modal-task-difficulty')?.value || '2');
+      const severity = document.getElementById('modal-task-severity')?.value || 'medium';
+      const action = document.getElementById('modal-task-action')?.value || 'diagnose_and_fix';
+      const desc = document.getElementById('modal-task-desc')?.value || '';
+      const rootDetail = document.getElementById('modal-task-root-detail')?.value || '';
+
+      const rawSyms = document.getElementById('modal-task-symptoms')?.value || '';
+      const symptoms = rawSyms.split('\n').map(s => s.trim()).filter(Boolean);
+
+      const rawFix = document.getElementById('modal-task-fix-cmds')?.value || '';
+      const fixCmds = rawFix.split('\n').map(c => c.trim()).filter(Boolean);
+
+      const rawVer = document.getElementById('modal-task-verify')?.value || '';
+      const verifySteps = rawVer.split('\n').map(v => v.trim()).filter(Boolean);
+
+      const payload = {
+        title,
+        fault_type: fault,
+        device,
+        category,
+        difficulty,
+        severity,
+        expected_agent_action: action,
+        is_adversarial: action !== 'diagnose_and_fix',
+        description: desc,
+        expected_symptoms: symptoms,
+        expected_root_cause: { fault, detail: rootDetail, device },
+        accepted_solutions: fixCmds.length > 0 ? [{ fix_commands: fixCmds, description: 'Primary remediation commands', correctness_weight: 1.0 }] : [],
+        verification_steps: verifySteps,
+        source: 'manual',
+      };
+
+      try {
+        const res = await fetch('/api/benchmarks/tasks', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (res.ok) {
+          closeCreateTaskModal();
+          await loadBenchmarkData();
+        } else {
+          alert('Failed to save task.');
+        }
+      } catch (err) {
+        alert(`Error saving task: ${err.message}`);
+      }
+    }
+
+    function openLinkTraceModal() {
+      const modal = document.getElementById('link-trace-modal');
+      const select = document.getElementById('modal-link-trace-select');
+      if (!modal || !select) return;
+
+      // Populate traces dropdown from allTraces
+      select.innerHTML = allTraces.map(t => `
+        <option value="${t.trace_id}">
+          [${t.source}] ${t.trace_id.slice(0, 16)}... — ${t.input_preview ? t.input_preview.slice(0, 40) : 'No prompt'} ($${t.total_cost_usd.toFixed(4)})
+        </option>
+      `).join('');
+
+      modal.classList.remove('hidden');
+    }
+    function closeLinkTraceModal() {
+      document.getElementById('link-trace-modal')?.classList.add('hidden');
+    }
+
+    async function submitLinkTrace() {
+      if (!activeBenchmarkTask) {
+        alert('Please select a benchmark task first.');
+        return;
+      }
+      const traceId = document.getElementById('modal-link-trace-select')?.value;
+      const agentTag = document.getElementById('modal-link-agent-tag')?.value || 'custom-agent';
+      const agentModel = document.getElementById('modal-link-agent-model')?.value || agentTag;
+      const issue = document.getElementById('modal-link-issue')?.value || '';
+      const solution = document.getElementById('modal-link-solution')?.value || '';
+      const isBase = document.getElementById('modal-link-is-baseline')?.checked || false;
+
+      const payload = {
+        task_id: activeBenchmarkTask.task_id,
+        trace_id: traceId,
+        agent_tag: agentTag,
+        agent_model: agentModel,
+        agent_identified_issue: issue,
+        agent_proposed_solution: solution,
+        is_baseline: isBase,
+        status: 'done',
+      };
+
+      try {
+        const res = await fetch('/api/benchmarks/runs', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (res.ok) {
+          closeLinkTraceModal();
+          await loadBenchmarkRuns(activeBenchmarkTask.task_id);
+        } else {
+          alert('Failed to link trace.');
+        }
+      } catch (err) {
+        alert(`Error linking trace: ${err.message}`);
+      }
+    }
+
+    function openEvaluateBenchmarkModal() {
+      if (!selectedBenchmarkRun) {
+        alert('Please select an agent run from the table first.');
+        return;
+      }
+      document.getElementById('evaluate-bench-modal')?.classList.remove('hidden');
+    }
+    function closeEvaluateBenchmarkModal() {
+      document.getElementById('evaluate-bench-modal')?.classList.add('hidden');
+    }
+
+    async function submitEvaluateBenchmark() {
+      if (!selectedBenchmarkRun) return;
+      const model = document.getElementById('bench-eval-model-select')?.value || 'gpt-5.6-sol';
+      const rigorous = document.getElementById('bench-eval-rigorous-toggle')?.checked || false;
+      const btn = document.getElementById('btn-bench-submit-eval');
+
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Evaluating...';
+      }
+
+      try {
+        const res = await fetch('/api/benchmarks/evaluate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            run_id: selectedBenchmarkRun.run_id,
+            model_id: model,
+            rigorous: rigorous,
+          })
+        });
+        if (res.ok) {
+          closeEvaluateBenchmarkModal();
+          await loadBenchmarkRuns(activeBenchmarkTask.task_id);
+          await loadBenchmarkData(); // refresh dashboard
+        } else {
+          const err = await res.json();
+          alert(`Evaluation failed: ${err.detail || 'Unknown error'}`);
+        }
+      } catch (err) {
+        alert(`Evaluation error: ${err.message}`);
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = '<i class="fa-solid fa-play text-indigo-200"></i> Run Evaluation';
+        }
+      }
+    }
+
+    async function toggleBaselineRun(runId, isBase) {
+      try {
+        await fetch(`/api/benchmarks/runs/${runId}/baseline`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ is_baseline: isBase })
+        });
+        if (activeBenchmarkTask) {
+          await loadBenchmarkRuns(activeBenchmarkTask.task_id);
+        }
+      } catch (err) {
+        console.error('Failed to toggle baseline:', err);
+      }
+    }
+
+    async function triggerFGSImport() {
+      try {
+        const res = await fetch('/api/benchmarks/import-fgs', { method: 'POST' });
+        const data = await res.json();
+        alert(`FGS Import: ${data.imported.scenarios_imported} scenarios, ${data.imported.runs_imported} runs imported.`);
+        await loadBenchmarkData();
+      } catch (err) {
+        alert(`FGS Import error: ${err.message}`);
+      }
+    }
+
     // Auto load on startup
     fetchTraces();
   </script>
@@ -1216,7 +2460,763 @@
       </div>
     </div>
   </div>
+  <!-- Create Custom Benchmark Task Modal -->
+  <div id="create-task-modal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center hidden">
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-6 w-full max-w-2xl shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <h3 class="text-sm font-bold text-white flex items-center gap-2">
+          <i class="fa-solid fa-plus-circle text-sky-400"></i> Define Benchmark Task Specification
+        </h3>
+        <button onclick="closeCreateTaskModal()" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+
+      <div class="grid grid-cols-2 gap-3 text-xs">
+        <div class="col-span-2">
+          <label class="block text-slate-400 font-semibold mb-1">Task Title *</label>
+          <input type="text" id="modal-task-title" placeholder="e.g. OSPF Area Mismatch on Branch Router" class="w-full bg-slate-950 text-slate-200 text-xs p-2 rounded border border-slate-800 focus:outline-none focus:border-sky-500">
+        </div>
+        <div>
+          <label class="block text-slate-400 font-semibold mb-1">Fault Type Key *</label>
+          <input type="text" id="modal-task-fault" placeholder="e.g. ospf_area_mismatch" class="w-full bg-slate-950 text-slate-200 text-xs p-2 rounded border border-slate-800 focus:outline-none focus:border-sky-500">
+        </div>
+        <div>
+          <label class="block text-slate-400 font-semibold mb-1">Target Device</label>
+          <input type="text" id="modal-task-device" placeholder="e.g. R2, SW-Core-01" class="w-full bg-slate-950 text-slate-200 text-xs p-2 rounded border border-slate-800 focus:outline-none focus:border-sky-500">
+        </div>
+        <div>
+          <label class="block text-slate-400 font-semibold mb-1">Category</label>
+          <select id="modal-task-category" class="w-full bg-slate-950 text-slate-200 text-xs p-2 rounded border border-slate-800">
+            <option value="routing">Routing (L3)</option>
+            <option value="switching">Switching (L2)</option>
+            <option value="security">Security / Firewall</option>
+            <option value="services">Network Services</option>
+            <option value="system">System / Physical</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-slate-400 font-semibold mb-1">Difficulty Level (1-5)</label>
+          <select id="modal-task-difficulty" class="w-full bg-slate-950 text-slate-200 text-xs p-2 rounded border border-slate-800">
+            <option value="1">L1 — Single Component</option>
+            <option value="2" selected>L2 — Protocol Mismatch</option>
+            <option value="3">L3 — Cross-Domain Redundancy</option>
+            <option value="4">L4 — Hidden Root Cause</option>
+            <option value="5">L5 — Cascading Failure</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-slate-400 font-semibold mb-1">Severity</label>
+          <select id="modal-task-severity" class="w-full bg-slate-950 text-slate-200 text-xs p-2 rounded border border-slate-800">
+            <option value="low">Low</option>
+            <option value="medium" selected>Medium</option>
+            <option value="high">High</option>
+            <option value="critical">Critical</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-slate-400 font-semibold mb-1">Expected Agent Action</label>
+          <select id="modal-task-action" class="w-full bg-slate-950 text-slate-200 text-xs p-2 rounded border border-slate-800">
+            <option value="diagnose_and_fix">Diagnose & Remediate (Normal Fault)</option>
+            <option value="no_action">No Action / Confirm Normal Health (Adversarial False Alarm)</option>
+            <option value="escalate">Escalate Ticket / RMA (Hardware/Physical Fault)</option>
+          </select>
+        </div>
+        <div class="col-span-2">
+          <label class="block text-slate-400 font-semibold mb-1">Scenario Narrative Description</label>
+          <textarea id="modal-task-desc" rows="2" placeholder="Full context of symptoms and user reports..." class="w-full bg-slate-950 text-slate-200 text-xs p-2 rounded border border-slate-800 focus:outline-none focus:border-sky-500"></textarea>
+        </div>
+        <div class="col-span-2">
+          <label class="block text-slate-400 font-semibold mb-1">Expected Symptoms (one per line)</label>
+          <textarea id="modal-task-symptoms" rows="2" placeholder="ospf_adjacency_down&#10;no_route_to_host" class="w-full bg-slate-950 text-slate-200 text-xs p-2 rounded border border-slate-800 font-mono"></textarea>
+        </div>
+        <div class="col-span-2">
+          <label class="block text-slate-400 font-semibold mb-1">Expected Root Cause Detail</label>
+          <input type="text" id="modal-task-root-detail" placeholder="e.g. GigabitEthernet0/1 configured in OSPF Area 1 instead of Area 0" class="w-full bg-slate-950 text-slate-200 text-xs p-2 rounded border border-slate-800">
+        </div>
+        <div class="col-span-2">
+          <label class="block text-slate-400 font-semibold mb-1">Accepted Fix Commands (one command per line)</label>
+          <textarea id="modal-task-fix-cmds" rows="3" placeholder="configure terminal&#10;router ospf 1&#10;network 10.0.0.0 0.0.0.3 area 0&#10;end" class="w-full bg-slate-950 text-slate-200 text-xs p-2 rounded border border-slate-800 font-mono"></textarea>
+        </div>
+        <div class="col-span-2">
+          <label class="block text-slate-400 font-semibold mb-1">Verification Steps (one per line)</label>
+          <textarea id="modal-task-verify" rows="2" placeholder="show ip ospf neighbor&#10;ping 10.0.0.2" class="w-full bg-slate-950 text-slate-200 text-xs p-2 rounded border border-slate-800 font-mono"></textarea>
+        </div>
+      </div>
+
+      <div class="flex items-center justify-end space-x-2 pt-2 border-t border-slate-800">
+        <button onclick="closeCreateTaskModal()" class="px-4 py-1.5 text-xs text-slate-400 hover:text-slate-200">Cancel</button>
+        <button onclick="submitCreateTask()" class="px-4 py-1.5 bg-sky-600 hover:bg-sky-500 text-xs font-semibold text-white rounded-lg transition shadow-md">
+          <i class="fa-solid fa-check"></i> Save Task
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Link Trace to Benchmark Task Modal -->
+  <div id="link-trace-modal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center hidden">
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-6 w-full max-w-xl shadow-2xl space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <h3 class="text-sm font-bold text-white flex items-center gap-2">
+          <i class="fa-solid fa-link text-sky-400"></i> Link Execution Trace to Benchmark Run
+        </h3>
+        <button onclick="closeLinkTraceModal()" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+
+      <div class="space-y-3 text-xs">
+        <div>
+          <label class="block text-slate-400 font-semibold mb-1">Select Recorded Execution Trace *</label>
+          <select id="modal-link-trace-select" class="w-full bg-slate-950 text-slate-200 text-xs p-2.5 rounded-lg border border-slate-800 font-mono focus:outline-none focus:border-sky-500">
+            <option value="">Loading traces...</option>
+          </select>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-slate-400 font-semibold mb-1">Agent Tag / Identifier *</label>
+            <input type="text" id="modal-link-agent-tag" placeholder="e.g. gpt-5.6-sol, claude-5-sonnet" class="w-full bg-slate-950 text-slate-200 text-xs p-2 rounded border border-slate-800">
+          </div>
+          <div>
+            <label class="block text-slate-400 font-semibold mb-1">Serving Model</label>
+            <input type="text" id="modal-link-agent-model" placeholder="e.g. gpt-5.6-sol" class="w-full bg-slate-950 text-slate-200 text-xs p-2 rounded border border-slate-800">
+          </div>
+        </div>
+        <div>
+          <label class="block text-slate-400 font-semibold mb-1">Agent Stated Problem / Root Cause</label>
+          <textarea id="modal-link-issue" rows="2" placeholder="What the agent concluded as the issue..." class="w-full bg-slate-950 text-slate-200 text-xs p-2 rounded border border-slate-800"></textarea>
+        </div>
+        <div>
+          <label class="block text-slate-400 font-semibold mb-1">Agent Proposed Fix / Action</label>
+          <textarea id="modal-link-solution" rows="2" placeholder="What remediation commands the agent executed..." class="w-full bg-slate-950 text-slate-200 text-xs p-2 rounded border border-slate-800 font-mono"></textarea>
+        </div>
+        <div class="flex items-center space-x-2 pt-1">
+          <input type="checkbox" id="modal-link-is-baseline" class="rounded bg-slate-950 border-slate-800 text-sky-600 focus:ring-0">
+          <label for="modal-link-is-baseline" class="text-xs text-slate-300 font-medium">Mark as Reference Baseline for regression testing</label>
+        </div>
+      </div>
+
+      <div class="flex items-center justify-end space-x-2 pt-2 border-t border-slate-800">
+        <button onclick="closeLinkTraceModal()" class="px-4 py-1.5 text-xs text-slate-400 hover:text-slate-200">Cancel</button>
+        <button onclick="submitLinkTrace()" class="px-4 py-1.5 bg-sky-600 hover:bg-sky-500 text-xs font-semibold text-white rounded-lg transition shadow-md">
+          <i class="fa-solid fa-link"></i> Link & Record Run
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Evaluate Benchmark Run Modal -->
+  <div id="evaluate-bench-modal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center hidden">
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-6 w-full max-w-md shadow-2xl space-y-4">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+        <h3 class="text-sm font-bold text-white flex items-center gap-2">
+          <i class="fa-solid fa-brain text-indigo-400"></i> Evaluate Benchmark Run Against Ground Truth
+        </h3>
+        <button onclick="closeEvaluateBenchmarkModal()" class="text-slate-400 hover:text-white"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+
+      <div class="space-y-3">
+        <div>
+          <label class="block text-xs font-medium text-slate-400 mb-1">Select Evaluator Model (Temperature = 0.0):</label>
+          <select id="bench-eval-model-select" class="w-full bg-slate-950 text-slate-200 text-xs p-2.5 rounded-lg border border-slate-800 focus:outline-none focus:border-indigo-500">
+            <option value="gpt-5.6-sol">GPT-5.6 Sol (High Reasoning)</option>
+            <option value="gpt-5.6-terra">GPT-5.6 Terra</option>
+            <option value="gpt-5.6-luna">GPT-5.6 Luna</option>
+            <option value="gpt-5.5">GPT-5.5</option>
+            <option value="claude-5-sonnet">Claude 5 Sonnet</option>
+            <option value="claude-5-opus">Claude 5 Opus</option>
+            <option value="claude-opus-4.8">Claude Opus 4.8</option>
+            <option value="claude-sonnet-4.8">Claude Sonnet 4.8</option>
+            <option value="gemini-3.6-flash">Gemini 3.6 Flash</option>
+            <option value="gemini-3.5-flash">Gemini 3.5 Flash</option>
+          </select>
+        </div>
+
+        <div class="flex items-center space-x-2 bg-slate-950 p-2.5 rounded-lg border border-slate-800/80">
+          <input type="checkbox" id="bench-eval-rigorous-toggle" class="rounded bg-slate-900 border-slate-700 text-indigo-500 focus:ring-0">
+          <div>
+            <label for="bench-eval-rigorous-toggle" class="text-xs text-slate-300 font-semibold block">Rigorous Multi-Judge Mode (3 Trials)</label>
+            <span class="text-[10px] text-slate-500 block">Runs 3 evaluation passes to calculate judge score variance</span>
+          </div>
+        </div>
+
+        <div class="text-[11px] text-slate-400 bg-slate-950 p-3 rounded-lg border border-slate-800/80 space-y-1">
+          <p class="font-semibold text-slate-300">8 NOC/SRE Evaluation Dimensions:</p>
+          <div class="grid grid-cols-2 gap-1 text-[10px] text-slate-400">
+            <div>• Detection Accuracy (25%)</div>
+            <div>• Root Cause Accuracy (25%)</div>
+            <div>• Repair Accuracy (20%)</div>
+            <div>• Time Score (10%)</div>
+            <div>• Action Efficiency (10%)</div>
+            <div>• Restoration (10%)</div>
+            <div>• Blast Penalty (Deduct)</div>
+            <div>• Conf Penalty (Deduct)</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="flex items-center justify-end space-x-2 pt-2 border-t border-slate-800">
+        <button onclick="closeEvaluateBenchmarkModal()" class="px-3 py-1.5 text-xs text-slate-400 hover:text-slate-200">Cancel</button>
+        <button onclick="submitEvaluateBenchmark()" id="btn-bench-submit-eval" class="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white rounded-lg transition flex items-center gap-1.5 shadow-md">
+          <i class="fa-solid fa-play text-indigo-200"></i> Run Evaluation
+        </button>
+      </div>
+    </div>
+  </div>
+
+
+  <!-- ═══════════════════════════════════════════════════════════════ -->
+  <!-- EVE-NG Settings Modal                                           -->
+  <!-- ═══════════════════════════════════════════════════════════════ -->
+  <div id="modal-eveng-settings" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl w-full max-w-md mx-4 p-6 space-y-5">
+      <div class="flex items-center justify-between">
+        <h2 class="text-sm font-bold text-white flex items-center gap-2">
+          <i class="fa-solid fa-gear text-slate-400"></i> WorkerXY EVE-NG Settings
+        </h2>
+        <button onclick="closeEvengSettingsModal()" class="text-slate-500 hover:text-slate-200 transition"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+
+      <div class="space-y-3">
+        <div>
+          <label class="block text-xs font-semibold text-slate-300 mb-1.5">WorkerXY EVE-NG API Host</label>
+          <input id="eveng-host-input" type="text" placeholder="http://localhost:8001"
+            class="w-full bg-slate-950 text-slate-200 text-xs px-3 py-2.5 rounded-lg border border-slate-700 focus:outline-none focus:border-indigo-500 font-mono">
+          <p class="text-[10px] text-slate-500 mt-1">Override with <code class="bg-slate-800 px-1 rounded">WORKERXY_EVENG_HOST</code> env var</p>
+          <p id="eveng-host-source-note" class="text-[10px] text-amber-400 mt-0.5 hidden">⚠️ Value locked by environment variable — UI changes will not take effect</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-3">
+        <button onclick="testEvengConnection()" id="btn-test-eveng"
+          class="flex items-center gap-2 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 rounded-lg border border-slate-700 transition">
+          <i class="fa-solid fa-plug"></i> Test Connection
+        </button>
+        <div id="eveng-test-result" class="text-xs font-mono"></div>
+        <div class="flex-1"></div>
+        <button onclick="closeEvengSettingsModal()" class="px-3 py-2 text-xs text-slate-400 hover:text-slate-200 transition">Cancel</button>
+        <button onclick="saveEvengHost()" id="btn-save-eveng"
+          class="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold rounded-lg transition">
+          Save
+        </button>
+      </div>
+    </div>
+  </div>
+
+
+  <!-- ═══════════════════════════════════════════════════════════════ -->
+  <!-- Propagate Task Modal                                            -->
+  <!-- ═══════════════════════════════════════════════════════════════ -->
+  <div id="modal-propagate-task" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl w-full max-w-lg mx-4 p-6 space-y-5">
+      <div class="flex items-center justify-between">
+        <h2 class="text-sm font-bold text-white flex items-center gap-2">
+          <i class="fa-solid fa-bolt text-indigo-400"></i> Propagate Fault to Lab
+        </h2>
+        <button onclick="closePropagateModal()" class="text-slate-500 hover:text-slate-200 transition"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+
+      <!-- Task Summary (read-only) -->
+      <div class="bg-slate-950 rounded-xl border border-slate-800 p-4 space-y-2 text-xs">
+        <div class="flex gap-3 flex-wrap">
+          <div><span class="text-slate-500">Task ID:</span> <span id="prop-task-id" class="font-mono text-sky-300"></span></div>
+          <div><span class="text-slate-500">Fault:</span> <span id="prop-fault-type" class="font-mono text-amber-300"></span></div>
+          <div><span class="text-slate-500">Device:</span> <span id="prop-target-node" class="font-mono text-emerald-300 font-bold"></span></div>
+        </div>
+      </div>
+
+      <!-- Task Details (read-only context sent to EVE-NG) -->
+      <div class="space-y-1">
+        <label class="block text-[10px] font-semibold text-slate-400 uppercase tracking-wider">Task Context sent to EVE-NG Orchestrator</label>
+        <div id="prop-task-context" class="bg-slate-950 rounded-lg border border-slate-800 p-3 text-[11px] font-mono text-slate-300 whitespace-pre-wrap max-h-36 overflow-y-auto"></div>
+      </div>
+
+      <!-- Lab Path (editable) -->
+      <div class="space-y-1">
+        <label class="block text-xs font-semibold text-slate-300">Lab Path <span class="text-rose-400">*</span></label>
+        <input id="prop-lab-path" type="text" placeholder="/MyLab.unl"
+          class="w-full bg-slate-950 text-slate-200 text-xs px-3 py-2.5 rounded-lg border border-slate-700 focus:outline-none focus:border-indigo-500 font-mono">
+        <p class="text-[10px] text-slate-500">Must match an existing, running lab in EVE-NG</p>
+      </div>
+
+      <div class="flex items-center justify-end gap-3 pt-1">
+        <button onclick="closePropagateModal()" class="px-3 py-2 text-xs text-slate-400 hover:text-slate-200 transition">Cancel</button>
+        <button onclick="executePropagateTask()" id="btn-do-propagate"
+          class="flex items-center gap-2 px-5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold rounded-lg transition shadow-md shadow-indigo-900/50">
+          <i class="fa-solid fa-bolt"></i> Propagate
+        </button>
+      </div>
+    </div>
+  </div>
+
+
+  <!-- ═══════════════════════════════════════════════════════════════ -->
+  <!-- Rollback Task Modal                                             -->
+  <!-- ═══════════════════════════════════════════════════════════════ -->
+  <div id="modal-rollback-task" class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm">
+    <div class="bg-slate-900 border border-amber-800/50 rounded-2xl shadow-2xl w-full max-w-lg mx-4 p-6 space-y-5">
+      <div class="flex items-center justify-between">
+        <h2 class="text-sm font-bold text-white flex items-center gap-2">
+          <i class="fa-solid fa-rotate-left text-amber-400"></i> Rollback Lab Fault
+        </h2>
+        <button onclick="closeRollbackModal()" class="text-slate-500 hover:text-slate-200 transition"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+
+      <!-- Active Fault Summary (read-only) -->
+      <div class="bg-slate-950 rounded-xl border border-amber-800/40 p-4 space-y-2 text-xs">
+        <div class="flex gap-3 flex-wrap">
+          <div><span class="text-slate-500">Fault:</span> <span id="rb-fault-type" class="font-mono text-amber-300"></span></div>
+          <div><span class="text-slate-500">Node:</span> <span id="rb-target-node" class="font-mono text-emerald-300 font-bold"></span></div>
+          <div><span class="text-slate-500">Lab:</span> <span id="rb-lab-path" class="font-mono text-slate-300"></span></div>
+        </div>
+      </div>
+
+      <!-- Remediation Commands preview -->
+      <div class="space-y-1">
+        <label class="block text-[10px] font-semibold text-slate-400 uppercase tracking-wider">Remediation Commands that will be applied</label>
+        <pre id="rb-remediation-commands" class="bg-slate-950 rounded-lg border border-slate-800 p-3 text-[11px] font-mono text-emerald-300 whitespace-pre-wrap max-h-32 overflow-y-auto"></pre>
+      </div>
+
+      <div class="flex items-center justify-end gap-3 pt-1">
+        <button onclick="closeRollbackModal()" class="px-3 py-2 text-xs text-slate-400 hover:text-slate-200 transition">Cancel</button>
+        <button onclick="executeRollbackTask()" id="btn-do-rollback"
+          class="flex items-center gap-2 px-5 py-2 bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold rounded-lg transition">
+          <i class="fa-solid fa-rotate-left"></i> Rollback
+        </button>
+      </div>
+    </div>
+  </div>
+
+
+  <!-- ═══════════════════════════════════════════════════════════════ -->
+  <!-- EVE-NG Integration JavaScript                                   -->
+  <!-- ═══════════════════════════════════════════════════════════════ -->
+  <script>
+  // ─── State ───────────────────────────────────────────────────────────────
+  let _evengHost = 'http://localhost:8001';
+  let _lastPropagateResult = null;  // stores successful propagation for rollback
+
+  // ─── Init: load eveng host on benchmark tab switch ────────────────────────
+  const _origSwitchView = typeof switchView === 'function' ? switchView : null;
+  document.addEventListener('DOMContentLoaded', () => {
+    // Hook into benchmark tab click to init the host badge
+    const benchTab = document.getElementById('tab-benchmarks');
+    if (benchTab) {
+      benchTab.addEventListener('click', () => { loadEvengHost(); });
+    }
+    loadEvengHost();
+  });
+
+  async function loadEvengHost() {
+    let host = null;
+    try { host = localStorage.getItem('workerxy_eveng_host'); } catch(e) {}
+    try {
+      const r = await fetch('/api/settings/eveng-host');
+      if (r.ok) {
+        const d = await r.json();
+        if (d.eveng_host) host = d.eveng_host;
+      }
+    } catch(e) { /* silent */ }
+    _evengHost = (host || 'http://localhost:8001').trim().replace(/\/+$/, '');
+    const badge = document.getElementById('bench-eveng-host-badge');
+    if (badge) {
+      badge.textContent = _evengHost.replace(/^https?:\/\//, '');
+    }
+    pingEvengStatus();
+  }
+
+  async function pingEvengStatus() {
+    const dot = document.getElementById('bench-eveng-status-dot');
+    const labStatus = document.getElementById('bench-lab-eveng-status');
+    if (!dot) return;
+    const host = (_evengHost || '').trim().replace(/\/+$/, '');
+    try {
+      // Test via monitor backend endpoint first to avoid CORS / client network limits
+      const r = await fetch('/api/settings/eveng-test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ eveng_host: host }),
+      });
+      if (r.ok) {
+        const d = await r.json();
+        if (d.ok) {
+          dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
+          if (labStatus) labStatus.textContent = `EVE-NG connected (${host.replace(/^https?:\/\//, '')})`;
+          return;
+        }
+      }
+      throw new Error();
+    } catch {
+      // Direct browser fallback
+      try {
+        const r2 = await fetch(`${host}/api/studio/status`, { signal: AbortSignal.timeout(3000) });
+        if (r2.ok) {
+          dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
+          if (labStatus) labStatus.textContent = `EVE-NG connected (${host.replace(/^https?:\/\//, '')})`;
+          return;
+        }
+      } catch {}
+      dot.className = 'w-2 h-2 rounded-full bg-rose-500';
+      if (labStatus) labStatus.textContent = `EVE-NG unreachable (${host.replace(/^https?:\/\//, '')})`;
+    }
+  }
+
+  // ─── Settings Modal ────────────────────────────────────────────────────────
+  async function openEvengSettingsModal() {
+    document.getElementById('eveng-test-result').textContent = '';
+    try {
+      const stored = localStorage.getItem('workerxy_eveng_host');
+      if (stored) _evengHost = stored;
+    } catch(e) {}
+    try {
+      const r = await fetch('/api/settings/eveng-host');
+      if (r.ok) {
+        const d = await r.json();
+        _evengHost = (d.eveng_host || _evengHost).trim().replace(/\/+$/, '');
+        const note = document.getElementById('eveng-host-source-note');
+        if (d.env_locked) {
+          note.classList.remove('hidden');
+          document.getElementById('eveng-host-input').disabled = true;
+          document.getElementById('btn-save-eveng').disabled = true;
+        } else {
+          note.classList.add('hidden');
+          document.getElementById('eveng-host-input').disabled = false;
+          document.getElementById('btn-save-eveng').disabled = false;
+        }
+      }
+    } catch(e) {}
+    document.getElementById('eveng-host-input').value = _evengHost;
+    document.getElementById('modal-eveng-settings').classList.remove('hidden');
+  }
+
+  function closeEvengSettingsModal() {
+    document.getElementById('modal-eveng-settings').classList.add('hidden');
+  }
+
+  async function saveEvengHost() {
+    const rawHost = document.getElementById('eveng-host-input').value.trim();
+    if (!rawHost) return;
+    const host = rawHost.replace(/\/+$/, '');
+
+    // 1. Always save in browser localStorage immediately so UI keeps value across reloads
+    try { localStorage.setItem('workerxy_eveng_host', host); } catch(e) {}
+    _evengHost = host;
+    document.getElementById('eveng-host-input').value = host;
+    const badge = document.getElementById('bench-eveng-host-badge');
+    if (badge) badge.textContent = host.replace(/^https?:\/\//, '');
+
+    // 2. Persist to backend settings.json
+    try {
+      await fetch('/api/settings/eveng-host', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ eveng_host: host }),
+      });
+    } catch(e) {
+      // Backend may be running an older process; localStorage already saved it
+    }
+
+    closeEvengSettingsModal();
+    pingEvengStatus();
+  }
+
+  async function testEvengConnection() {
+    const rawHost = document.getElementById('eveng-host-input').value.trim() || _evengHost;
+    const host = rawHost.replace(/\/+$/, '');
+    const el = document.getElementById('eveng-test-result');
+    el.textContent = '⏳ Testing...';
+
+    // 1. First test via Monitor backend proxy (handles cross-network, strips slashes, no CORS block)
+    try {
+      const r = await fetch('/api/settings/eveng-test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ eveng_host: host }),
+      });
+      if (r.ok) {
+        const d = await r.json();
+        if (d.ok) {
+          el.textContent = `🟢 Online — v${d.version || '?'} (${d.mock_mode ? 'mock' : 'live'})`;
+          return;
+        } else {
+          el.textContent = `🔴 Failed: ${d.error || 'Unreachable'}`;
+          return;
+        }
+      }
+    } catch(err) {
+      // Backend test endpoint error fallback
+    }
+
+    // 2. Direct browser fetch fallback
+    try {
+      const r = await fetch(`${host}/api/studio/status`, { signal: AbortSignal.timeout(5000) });
+      const d = await r.json();
+      el.textContent = r.ok
+        ? `🟢 Online — v${d.version || '?'} (${d.mock_mode ? 'mock' : 'live'})`
+        : `🔴 Unreachable (HTTP ${r.status})`;
+    } catch(e) {
+      el.textContent = `🔴 Unreachable: ${e.message || 'connection failed'}`;
+    }
+  }
+
+  // ─── Propagate Modal ───────────────────────────────────────────────────────
+  function openPropagateModal() {
+    const task = window._selectedBenchmarkTask;
+    if (!task) return;
+
+    document.getElementById('prop-task-id').textContent   = task.task_id || '';
+    document.getElementById('prop-fault-type').textContent = task.fault_type || '';
+    document.getElementById('prop-target-node').textContent = task.device || '';
+
+    // Build context preview
+    const ctx = [
+      task.description ? `Description:\n${task.description}` : '',
+      task.topology_context ? `\nTopology Context:\n${task.topology_context}` : '',
+      task.expected_root_cause && Object.keys(task.expected_root_cause).length
+        ? `\nExpected Root Cause:\n${JSON.stringify(task.expected_root_cause, null, 2)}` : '',
+      task.expected_symptoms && task.expected_symptoms.length
+        ? `\nExpected Symptoms:\n${task.expected_symptoms.map(s => '• ' + s).join('\n')}` : '',
+    ].filter(Boolean).join('');
+    document.getElementById('prop-task-context').textContent = ctx || '(no additional context)';
+
+    // Pre-fill lab path from last known active lab if available
+    document.getElementById('prop-lab-path').value = window._lastKnownLabPath || '';
+
+    document.getElementById('modal-propagate-task').classList.remove('hidden');
+  }
+
+  function closePropagateModal() {
+    document.getElementById('modal-propagate-task').classList.add('hidden');
+  }
+
+  async function executePropagateTask() {
+    const task = window._selectedBenchmarkTask;
+    if (!task) return;
+
+    const labPath = document.getElementById('prop-lab-path').value.trim();
+    if (!labPath) {
+      document.getElementById('prop-lab-path').focus();
+      document.getElementById('prop-lab-path').classList.add('border-rose-500');
+      return;
+    }
+    document.getElementById('prop-lab-path').classList.remove('border-rose-500');
+
+    const btn = document.getElementById('btn-do-propagate');
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Propagating...';
+    closePropagateModal();
+
+    showJobPanel('propagating', 'Propagating fault to lab…', []);
+
+    try {
+      const payload = {
+        task_id: task.task_id,
+        title: task.title || '',
+        fault_type: task.fault_type,
+        target_node: task.device || '',
+        description: task.description || '',
+        topology_context: task.topology_context || '',
+        expected_root_cause: task.expected_root_cause || {},
+        expected_symptoms: task.expected_symptoms || [],
+        accepted_solutions: (task.accepted_solutions || []).map(s => ({
+          fix_commands: s.fix_commands, description: s.description
+        })),
+        lab_path: labPath,
+      };
+
+      const targetHost = (_evengHost || '').trim().replace(/\/+$/, '');
+      const r = await fetch(`${targetHost}/api/orchestrator/propagate-task`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const result = await r.json();
+
+      if (result.status === 'success') {
+        _lastPropagateResult = result;
+        window._lastKnownLabPath = labPath;
+        showJobPanel('success-propagate', result.message, result.steps || [],
+          result.injection_commands, null);
+        // Enable rollback now that a fault is active
+        const rbBtn = document.getElementById('btn-rollback-task');
+        if (rbBtn) rbBtn.disabled = false;
+      } else {
+        showJobPanel('error', null, result.steps || [], null, result);
+      }
+    } catch(e) {
+      showJobPanel('error', null, [], null, { code: 'NETWORK_ERROR', message: String(e) });
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = '<i class="fa-solid fa-bolt"></i> Propagate to Lab';
+    }
+  }
+
+  // ─── Rollback Modal ────────────────────────────────────────────────────────
+  function openRollbackModal() {
+    if (!_lastPropagateResult) return;
+    document.getElementById('rb-fault-type').textContent  = _lastPropagateResult.fault_type || '';
+    document.getElementById('rb-target-node').textContent = _lastPropagateResult.target_node || '';
+    document.getElementById('rb-lab-path').textContent    = _lastPropagateResult.lab_path || '';
+    const cmds = (_lastPropagateResult.remediation_commands || []).join('\n');
+    document.getElementById('rb-remediation-commands').textContent = cmds || '(none recorded)';
+    document.getElementById('modal-rollback-task').classList.remove('hidden');
+  }
+
+  function closeRollbackModal() {
+    document.getElementById('modal-rollback-task').classList.add('hidden');
+  }
+
+  async function executeRollbackTask() {
+    if (!_lastPropagateResult) return;
+    const btn = document.getElementById('btn-do-rollback');
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Rolling back...';
+    closeRollbackModal();
+
+    showJobPanel('rolling-back', 'Applying rollback to lab…', []);
+
+    try {
+      const targetHost = (_evengHost || '').trim().replace(/\/+$/, '');
+      const r = await fetch(`${targetHost}/api/orchestrator/rollback-task`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          task_id: _lastPropagateResult.task_id,
+          lab_path: _lastPropagateResult.lab_path,
+        }),
+      });
+      const result = await r.json();
+
+      if (result.status === 'success') {
+        _lastPropagateResult = null;
+        showJobPanel('success-rollback', result.message, result.steps || [],
+          null, null, result.remediation_commands);
+        // Disable rollback, re-enable propagate for next round
+        document.getElementById('btn-rollback-task').disabled = true;
+      } else {
+        showJobPanel('error', null, result.steps || [], null, result);
+      }
+    } catch(e) {
+      showJobPanel('error', null, [], null, { code: 'NETWORK_ERROR', message: String(e) });
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = '<i class="fa-solid fa-rotate-left"></i> Rollback';
+    }
+  }
+
+  // ─── Job Panel Renderer ────────────────────────────────────────────────────
+  const ERROR_MESSAGES = {
+    LAB_NOT_RUNNING:    'Start the lab in EVE-NG Studio before propagating.',
+    NODE_NOT_FOUND:     'Node not found. Check the device name matches EVE-NG exactly.',
+    RECIPE_BUILD_FAILED:'Unsupported fault type or invalid parameters.',
+    NO_ACTIVE_FAULT:    'No fault is currently active on this lab. Nothing to roll back.',
+    NETWORK_ERROR:      'Could not reach the EVE-NG API. Check the host setting.',
+  };
+
+  function showJobPanel(state, message, steps, injectionCmds, error, remediationCmds) {
+    const panel = document.getElementById('bench-lab-job-panel');
+    const header = document.getElementById('bench-lab-job-header');
+    const stepsEl = document.getElementById('bench-lab-job-steps');
+    const cmdBlock = document.getElementById('bench-lab-job-commands');
+    const cmdPre = document.getElementById('bench-lab-job-cmd-block');
+    const errEl = document.getElementById('bench-lab-job-error');
+    const errCode = document.getElementById('bench-lab-error-code');
+    const errMsg = document.getElementById('bench-lab-error-msg');
+
+    panel.classList.remove('hidden');
+    errEl.classList.add('hidden');
+    cmdBlock.classList.add('hidden');
+
+    // Header
+    const icons = {
+      'propagating':      '<i class="fa-solid fa-spinner fa-spin text-indigo-400"></i>',
+      'rolling-back':     '<i class="fa-solid fa-spinner fa-spin text-amber-400"></i>',
+      'success-propagate':'<i class="fa-solid fa-circle-check text-emerald-400"></i>',
+      'success-rollback': '<i class="fa-solid fa-circle-check text-amber-400"></i>',
+      'error':            '<i class="fa-solid fa-circle-xmark text-rose-400"></i>',
+    };
+    const labels = {
+      'propagating':      'Propagating…',
+      'rolling-back':     'Rolling back…',
+      'success-propagate':'Propagation complete',
+      'success-rollback': 'Rollback complete',
+      'error':            'Operation failed',
+    };
+    const colors = {
+      'propagating':'text-indigo-300','rolling-back':'text-amber-300',
+      'success-propagate':'text-emerald-300','success-rollback':'text-amber-300',
+      'error':'text-rose-300',
+    };
+    header.innerHTML = `${icons[state] || ''} <span class="${colors[state] || 'text-slate-300'}">${message || labels[state]}</span>`;
+
+    // Steps
+    stepsEl.innerHTML = (steps || []).map(s => {
+      const icon = s.status === 'ok'
+        ? '<i class="fa-solid fa-check text-emerald-400 w-3"></i>'
+        : '<i class="fa-solid fa-xmark text-rose-400 w-3"></i>';
+      const sectionLabel = {
+        verify_lab: '─── verify_lab',
+        verify_node: '─── verify_node',
+        build_recipe: '─── build_recipe',
+        inject_fault: '─── inject_fault',
+        load_recipe: '─── load_recipe',
+        apply_remediation: '─── apply_remediation',
+        clear_fault: '─── clear_fault',
+      }[s.step] || `─── ${s.step}`;
+      return `<div class="flex items-start gap-2 text-[11px] font-mono text-slate-300">
+        ${icon}
+        <span class="text-slate-500 w-36 shrink-0">${sectionLabel}</span>
+        <span>${s.detail || ''}</span>
+      </div>`;
+    }).join('');
+
+    // Commands block (injection or remediation)
+    const cmds = injectionCmds || remediationCmds;
+    if (cmds && cmds.length) {
+      cmdBlock.classList.remove('hidden');
+      cmdPre.textContent = cmds.join('\n');
+      const label = document.getElementById('bench-lab-cmd-label');
+      if (label) label.textContent = injectionCmds ? 'Show injection commands' : 'Show remediation commands';
+    }
+
+    // Error card
+    if (state === 'error' && error) {
+      errEl.classList.remove('hidden');
+      errCode.textContent = error.code || 'Error';
+      errMsg.textContent = ERROR_MESSAGES[error.code] || error.message || 'An unexpected error occurred.';
+    }
+  }
+
+  function toggleLabCommands() {
+    const pre = document.getElementById('bench-lab-job-cmd-block');
+    const chevron = document.getElementById('bench-lab-cmd-chevron');
+    const label = document.getElementById('bench-lab-cmd-label');
+    if (pre.classList.contains('hidden')) {
+      pre.classList.remove('hidden');
+      chevron.className = 'fa-solid fa-chevron-down text-[9px]';
+      label.textContent = label.textContent.replace('Show', 'Hide');
+    } else {
+      pre.classList.add('hidden');
+      chevron.className = 'fa-solid fa-chevron-right text-[9px]';
+      label.textContent = label.textContent.replace('Hide', 'Show');
+    }
+  }
+
+  // ─── Hook into selectBenchmarkTask to store task reference ────────────────
+  // We wrap the existing function to cache the selected task object.
+  const _originalSelectBenchmarkTask = typeof selectBenchmarkTask === 'function'
+    ? selectBenchmarkTask : null;
+
+  // Store task on selection so propagate modal can read it
+  document.addEventListener('bench-task-selected', (e) => {
+    window._selectedBenchmarkTask = e.detail;
+    // Hide the job panel when switching tasks
+    const panel = document.getElementById('bench-lab-job-panel');
+    if (panel) panel.classList.add('hidden');
+    // Disable rollback when switching tasks
+    const rbBtn = document.getElementById('btn-rollback-task');
+    if (rbBtn) rbBtn.disabled = true;
+    _lastPropagateResult = null;
+    // Refresh status dot
+    pingEvengStatus();
+  });
+  </script>
+
 </body>
 </html>
-
-

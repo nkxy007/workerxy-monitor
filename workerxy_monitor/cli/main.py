@@ -313,5 +313,203 @@ def server(host: str, port: int):
 
 
 
+# ══════════════════════════════════════════════════════════════════════════════
+# Benchmark CLI Commands Group
+# ══════════════════════════════════════════════════════════════════════════════
+
+@main.group(name="benchmark")
+def benchmark_group():
+    """Manage network benchmark tasks, ground truth evaluations, and comparisons."""
+    pass
+
+
+@benchmark_group.command(name="list-tasks")
+@click.option("--category", default=None, help="Filter by category (routing, switching, security, services, system).")
+@click.option("--difficulty", default=None, type=int, help="Filter by difficulty (1 to 5).")
+def benchmark_list_tasks(category: Optional[str], difficulty: Optional[int]):
+    """List network benchmark tasks and their ground truth metadata."""
+    from workerxy_monitor.benchmark.database import get_benchmark_db
+
+    async def _run():
+        db = get_benchmark_db()
+        await db.initialize()
+        tasks = await db.list_tasks(category=category, difficulty=difficulty)
+
+        table = Table(title=f"Network Benchmark Tasks ({len(tasks)})")
+        table.add_column("Task ID", style="bold cyan")
+        table.add_column("Level", justify="center")
+        table.add_column("Category", style="magenta")
+        table.add_column("Fault Type", style="yellow")
+        table.add_column("Device", style="green")
+        table.add_column("Adv", justify="center")
+        table.add_column("Title", style="italic", max_width=45)
+
+        for t in tasks:
+            adv_badge = "[bold red]YES[/bold red]" if t.is_adversarial else "[dim]no[/dim]"
+            table.add_row(
+                t.task_id,
+                f"L{t.difficulty}",
+                t.category,
+                t.fault_type,
+                t.device or "-",
+                adv_badge,
+                t.title,
+            )
+        console.print(table)
+
+    asyncio.run(_run())
+
+
+@benchmark_group.command(name="show-task")
+@click.argument("task_id")
+def benchmark_show_task(task_id: str):
+    """Show detailed ground truth specification for a benchmark task."""
+    from workerxy_monitor.benchmark.database import get_benchmark_db
+    import json
+
+    async def _run():
+        db = get_benchmark_db()
+        await db.initialize()
+        task = await db.get_task(task_id)
+        if not task:
+            console.print(f"[red]Benchmark task '{task_id}' not found.[/red]")
+            return
+
+        console.print(f"\n[bold magenta]Task:[/bold magenta] {task.title} ([cyan]{task.task_id}[/cyan])")
+        console.print(f"• [bold]Difficulty:[/bold] Level {task.difficulty} | [bold]Category:[/bold] {task.category} | [bold]Layer:[/bold] {task.network_layer} | [bold]Device:[/bold] {task.device}")
+        console.print(f"• [bold]Severity:[/bold] {task.severity} | [bold]Adversarial:[/bold] {task.is_adversarial} | [bold]Expected Action:[/bold] {task.expected_agent_action}")
+        console.print(f"\n[bold]Scenario Description:[/bold]\n{task.description}")
+
+        console.print(f"\n[bold yellow]Expected Symptoms:[/bold yellow]")
+        for s in task.expected_symptoms:
+            console.print(f"  • {s}")
+
+        console.print(f"\n[bold green]Ground Truth Root Cause:[/bold green]")
+        console.print(f"  {json.dumps(task.expected_root_cause, indent=2)}")
+
+        console.print(f"\n[bold cyan]Accepted Solutions ({len(task.accepted_solutions)}):[/bold cyan]")
+        for idx, sol in enumerate(task.accepted_solutions):
+            console.print(f"  [bold]Option #{idx+1}[/bold] (Weight: {sol.correctness_weight*100:.0f}%): {sol.description}")
+            for cmd in sol.fix_commands:
+                console.print(f"    [dim]>[/dim] {cmd}")
+
+        console.print(f"\n[bold blue]Verification Steps:[/bold blue]")
+        for st in task.verification_steps:
+            console.print(f"  • {st}")
+
+    asyncio.run(_run())
+
+
+@benchmark_group.command(name="leaderboard")
+def benchmark_leaderboard():
+    """Display difficulty-weighted global leaderboard ranking all agents."""
+    from workerxy_monitor.benchmark.database import get_benchmark_db
+
+    async def _run():
+        db = get_benchmark_db()
+        await db.initialize()
+        lb = await db.get_global_leaderboard()
+
+        if not lb:
+            console.print("[yellow]No evaluated benchmark runs recorded yet.[/yellow]")
+            return
+
+        table = Table(title=f"Global Agent Benchmark Leaderboard ({len(lb)} Agents)")
+        table.add_column("Rank", justify="center", style="bold")
+        table.add_column("Agent Tag", style="bold cyan")
+        table.add_column("Model", style="dim")
+        table.add_column("Weighted Score", justify="right", style="bold green")
+        table.add_column("Pass Rate", justify="right", style="bold sky_blue1")
+        table.add_column("Evaluated Runs", justify="right")
+        table.add_column("Avg Cost/Run", justify="right")
+        table.add_column("Cost Efficiency", justify="right", style="bold yellow")
+
+        for idx, item in enumerate(lb):
+            rank_str = f"[bold gold1]#{idx+1}[/bold gold1]" if idx == 0 else f"#{idx+1}"
+            eff_str = f"{item['cost_efficiency']} pts/$" if item.get('cost_efficiency') else "-"
+            table.add_row(
+                rank_str,
+                item["agent_tag"],
+                item["agent_model"],
+                f"{item['weighted_mean_score'] * 100:.1f}%",
+                f"{item['pass_rate'] * 100:.1f}% ({item['passed_count']}/{item['evaluated_runs']})",
+                str(item["evaluated_runs"]),
+                f"${item['avg_cost_usd']:.4f}",
+                eff_str,
+            )
+        console.print(table)
+
+    asyncio.run(_run())
+
+
+@benchmark_group.command(name="compare")
+@click.argument("task_id")
+def benchmark_compare_task(task_id: str):
+    """Compare performance of multiple agents on a single task with significance testing."""
+    from workerxy_monitor.benchmark.database import get_benchmark_db
+
+    async def _run():
+        db = get_benchmark_db()
+        await db.initialize()
+        comp = await db.get_agent_comparison(task_id)
+
+        console.print(f"\n[bold]Multi-Agent Comparison for Task:[/bold] [cyan]{task_id}[/cyan] ({comp['agents_compared']} agents)")
+
+        table = Table(title="Agent Score & Statistical Comparison")
+        table.add_column("Agent Tag", style="bold cyan")
+        table.add_column("Mean Score", justify="right", style="bold green")
+        table.add_column("Std Dev", justify="right")
+        table.add_column("95% CI", justify="center")
+        table.add_column("Pass@1", justify="right")
+        table.add_column("Pass@k", justify="right")
+        table.add_column("Trials", justify="right")
+
+        for item in comp["leaderboard"]:
+            st = item["stats"]
+            ci_str = f"[{st['confidence_interval_95'][0]:.2f}, {st['confidence_interval_95'][1]:.2f}]"
+            table.add_row(
+                item["agent_tag"],
+                f"{st['mean_score'] * 100:.1f}%",
+                f"±{st['std_dev']:.2f}",
+                ci_str,
+                f"{st['pass_at_1'] * 100:.1f}%",
+                f"{st['pass_at_k'] * 100:.1f}%",
+                str(st["sample_size"]),
+            )
+        console.print(table)
+
+        if comp.get("pairwise_significance"):
+            console.print("\n[bold]Statistical Significance (Welch's t-test, α=0.05):[/bold]")
+            for pair in comp["pairwise_significance"]:
+                icon = "[green]✓[/green]" if pair["is_statistically_significant"] else "[yellow]≈[/yellow]"
+                console.print(f"  {icon} {pair['message']}")
+
+    asyncio.run(_run())
+
+
+@benchmark_group.command(name="evaluate")
+@click.argument("run_id")
+@click.option("--model", default="gpt-5.6-sol", help="Evaluator judge model.")
+@click.option("--rigorous", is_flag=True, help="Run 3 judge passes to calculate score variance.")
+def benchmark_evaluate(run_id: str, model: str, rigorous: bool):
+    """Evaluate a benchmark run against task ground truth across 8 dimensions."""
+    from workerxy_monitor.benchmark.evaluator import BenchmarkEvaluator
+
+    async def _run():
+        evaluator = BenchmarkEvaluator()
+        console.print(f"[bold blue]Evaluating run '{run_id}' using judge '{model}' (rigorous={rigorous})...[/bold blue]")
+        ev = await evaluator.evaluate_run(run_id=run_id, evaluator_model=model, rigorous=rigorous)
+
+        console.print(f"\n[bold green]✓ Evaluation Complete![/bold green]")
+        console.print(f"• [bold]Overall Score:[/bold] {ev.overall_score * 100:.1f}% | [bold]Grade:[/bold] {ev.grade} | [bold]Passed:[/bold] {ev.passed} ({ev.verdict})")
+        console.print(f"• [bold]Detection:[/bold] {ev.detection_accuracy * 100:.0f}% | [bold]Root Cause:[/bold] {ev.root_cause_accuracy * 100:.0f}% | [bold]Repair:[/bold] {ev.repair_accuracy * 100:.0f}%")
+        console.print(f"• [bold]Time Score:[/bold] {ev.time_score * 100:.0f}% | [bold]Efficiency:[/bold] {ev.action_efficiency * 100:.0f}% | [bold]Restoration:[/bold] {ev.service_restoration * 100:.0f}%")
+        if ev.judge_variance is not None:
+            console.print(f"• [bold]Judge Variance:[/bold] {ev.judge_variance:.4f}")
+        console.print(f"\n[bold]Judge Reasoning:[/bold]\n{ev.reasoning}")
+
+    asyncio.run(_run())
+
+
 if __name__ == "__main__":
     main()
