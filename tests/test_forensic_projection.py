@@ -55,7 +55,7 @@ async def test_forensics_projects_changes_evidence_and_explainable_risk(tmp_path
     assert any(finding.status == "supported" for finding in result.findings)
 
     with sqlite3.connect(db.db_path) as conn:
-        assert {row[0] for row in conn.execute("SELECT version FROM schema_migrations")} == {1, 2, 3, 4}
+        assert {row[0] for row in conn.execute("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5}
         plan = " ".join(str(value) for row in conn.execute(
             "EXPLAIN QUERY PLAN SELECT * FROM mission_risk_signals WHERE mission_id='forensic-mission' AND severity='critical'"
         ) for value in row)

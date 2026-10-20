@@ -54,6 +54,46 @@
 .mission-saved-search-criteria { display: flex; flex-wrap: wrap; gap: .35rem; min-height: 2rem; padding: .6rem; border: 1px dashed #334155; border-radius: .5rem; }
 .mission-saved-search-criteria span { border-radius: 999px; padding: .2rem .42rem; color: #bae6fd; background: #082f49; font-size: .59rem; }
 .mission-dialog-actions { display: flex; justify-content: flex-end; gap: .5rem; }
+.mission-risk-dialog { width: min(72rem, calc(100vw - 2rem)); max-width: none; }
+.risk-center-shell { display: grid; max-height: min(52rem, calc(100vh - 3rem)); grid-template-rows: auto auto auto minmax(0,1fr); }
+.risk-center-heading { padding: 1rem 1rem .75rem; border-bottom: 1px solid var(--mission-border); }
+.risk-center-heading > div:last-child { display: flex; align-items: center; gap: .55rem; }
+.risk-center-summary { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: .6rem; padding: .75rem 1rem; background: #08101d; }
+.risk-center-summary > div { padding: .6rem .7rem; border: 1px solid #263449; border-radius: .55rem; background: #0b1322; }
+.risk-center-summary span, .risk-center-summary strong { display: block; }
+.risk-center-summary span { color: #71839a; font-size: .57rem; letter-spacing: .05em; text-transform: uppercase; }
+.risk-center-summary strong { margin-top: .12rem; color: #e5edf7; font-size: .9rem; }
+.risk-center-summary strong.critical-count { color: #fda4af; }
+.risk-center-tabs { display: flex; gap: .35rem; padding: .6rem 1rem 0; border-top: 1px solid #1e293b; }
+.risk-center-tabs button { border-bottom: 2px solid transparent; padding: .45rem .65rem; color: #8495aa; font-size: .7rem; font-weight: 750; }
+.risk-center-tabs button.active { border-color: #38bdf8; color: #7dd3fc; }
+.risk-center-panel { min-height: 0; overflow-y: auto; padding: .75rem 1rem 1rem; }
+.risk-center-controls { display: flex; align-items: center; gap: .5rem; margin-bottom: .7rem; }
+.risk-center-controls p { margin-right: auto; }
+.risk-center-controls select, .risk-review-row select, .risk-review-row input { height: 2.1rem; border: 1px solid #334155; border-radius: .48rem; padding: 0 .6rem; color: #cbd5e1; background: #060b14; font-size: .67rem; }
+.risk-center-list { display: grid; gap: .65rem; }
+.risk-detection-card, .risk-rule-card { padding: .8rem; border: 1px solid #29374c; border-left: 3px solid #64748b; border-radius: .65rem; background: #08101d; }
+.risk-detection-card.critical { border-left-color: #f43f5e; }.risk-detection-card.high { border-left-color: #f97316; }.risk-detection-card.medium { border-left-color: #eab308; }.risk-detection-card.low { border-left-color: #0ea5e9; }
+.risk-detection-card.inactive { opacity: .72; }
+.risk-detection-card header, .risk-rule-card header, .risk-rule-card footer { display: flex; align-items: flex-start; justify-content: space-between; gap: .75rem; }
+.risk-detection-card header > div, .risk-rule-card header > div { min-width: 0; }
+.risk-detection-card h4, .risk-rule-card h4 { margin-top: .28rem; color: #e8eef7; font-size: .76rem; font-weight: 750; }
+.risk-detection-card > p, .risk-rule-card > p { margin-top: .28rem; color: #91a2b7; font-size: .66rem; }
+.risk-detection-card time, .risk-detection-card small, .risk-rule-card small { color: #63758b; font-size: .57rem; }
+.detection-status, .detection-inactive, .rule-state { border-radius: 999px; padding: .15rem .4rem; color: #93c5fd; background: #172554; font-size: .56rem; text-transform: capitalize; }
+.detection-status.resolved { color: #6ee7b7; background: #022c22; }.detection-status.dismissed, .detection-inactive { color: #94a3b8; background: #1e293b; }
+.detection-status.investigating { color: #fcd34d; background: #422006; }.rule-state.enabled { color: #6ee7b7; background: #022c22; }
+.risk-detection-rule { display: flex; gap: .4rem; margin-top: .55rem; color: #8ea0b6; font-size: .61rem; }
+.risk-detection-rule strong { color: #cbd7e5; }
+.risk-filter-chips { display: flex; flex-wrap: wrap; gap: .3rem; margin: .45rem 0; }
+.risk-filter-chip { display: inline-flex; gap: .25rem; border: 1px solid #2b3a50; border-radius: .35rem; padding: .2rem .35rem; color: #9eafc2; background: #0e1828; font-size: .56rem; }
+.risk-filter-chip strong { color: #647b94; font-weight: 650; }
+.risk-review-row { display: grid; grid-template-columns: auto 9rem minmax(10rem,1fr) auto; gap: .45rem; margin-top: .65rem; padding-top: .65rem; border-top: 1px solid #243248; }
+.risk-rule-card footer { align-items: center; margin-top: .6rem; padding-top: .55rem; border-top: 1px solid #243248; }
+.risk-rule-card footer > div { display: flex; gap: .4rem; }
+.risk-rule-enabled { display: flex !important; align-items: center; gap: .45rem; }
+.risk-rule-enabled input { width: auto; }.risk-rule-enabled span { margin: 0 !important; }
+.risk-rule-error { min-height: 1rem; color: #fda4af; font-size: .65rem; }
 
 .mission-workspace { display: grid; grid-template-columns: minmax(19rem, 28rem) minmax(0, 1fr); flex: 1; min-height: 0; }
 .mission-inbox { display: flex; min-height: 0; flex-direction: column; border-right: 1px solid var(--mission-border); background: rgba(8, 14, 25, .88); }
@@ -246,6 +286,14 @@
   .mission-saved-searches { align-items: stretch; flex-direction: column; }
   .mission-saved-searches select { width: 100%; min-width: 0; }
   .mission-saved-searches > span { white-space: normal; }
+  .mission-risk-dialog { width: calc(100vw - 1rem); }
+  .risk-center-shell { max-height: calc(100vh - 1rem); }
+  .risk-center-heading { align-items: stretch; flex-direction: column; }
+  .risk-center-heading > div:last-child { justify-content: space-between; }
+  .risk-center-summary { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .risk-center-controls { align-items: stretch; flex-direction: column; }
+  .risk-center-controls select, .risk-center-controls button { width: 100%; }
+  .risk-review-row { grid-template-columns: 1fr; }
   .mission-advanced-filters { width: 100%; }
   .mission-advanced-filters > summary { width: 100%; }
   .mission-advanced-filters > div { position: static; width: 100%; grid-template-columns: 1fr; margin-top: .45rem; box-shadow: none; }

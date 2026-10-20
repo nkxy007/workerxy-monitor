@@ -18,7 +18,7 @@ async def test_initialize_is_single_flight_for_parallel_page_requests(tmp_path):
     with sqlite3.connect(db.db_path) as conn:
         versions = {row[0] for row in conn.execute("SELECT version FROM schema_migrations")}
         columns = {row[1] for row in conn.execute("PRAGMA table_info(traces)")}
-    assert versions == {1, 2, 3, 4}
+    assert versions == {1, 2, 3, 4, 5}
     assert {"data_origin", "completeness", "source_ref"} <= columns
 
 

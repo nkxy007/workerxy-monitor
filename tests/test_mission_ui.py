@@ -84,3 +84,18 @@ def test_saved_investigations_support_presets_crud_and_advanced_filters():
     assert "applySavedSearch" in script
     assert "submitSavedSearch" in script
     assert "deleteSavedSearch" in script
+
+
+def test_risk_center_reuses_saved_searches_and_exposes_review_workflow():
+    script = (STATIC / "mission-view.js").read_text()
+    html = (STATIC / "index.html").read_text()
+
+    assert 'id="mission-risk-center"' in html
+    assert 'id="mission-risk-dialog"' in html
+    assert 'id="mission-risk-rule-search"' in html
+    assert 'id="mission-detection-status"' in html
+    assert "/api/risk-rules" in script
+    assert "/api/risk-detections" in script
+    assert "openRiskRuleDialog" in script
+    assert "saveDetectionReview" in script
+    assert "state.savedSearches.map" in script

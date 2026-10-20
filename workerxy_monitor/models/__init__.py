@@ -23,6 +23,11 @@ from workerxy_monitor.models.forensic import (
     MissionForensics,
     MissionRiskSignal,
 )
+from workerxy_monitor.models.detection import (
+    MissionDetectionReview,
+    MissionRiskDetection,
+    MissionRiskRule,
+)
 
 __all__ = [
     "SpanKind",
@@ -42,4 +47,7 @@ __all__ = [
     "ForensicFinding",
     "MissionForensics",
     "MissionRiskSignal",
+    "MissionDetectionReview",
+    "MissionRiskDetection",
+    "MissionRiskRule",
 ]

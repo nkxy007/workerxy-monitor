@@ -107,6 +107,7 @@
         <button id="mission-save-search" type="button" class="mission-button"><i class="fa-regular fa-bookmark"></i> Save current</button>
         <button id="mission-update-search" type="button" class="mission-button" disabled><i class="fa-solid fa-pen"></i> Update</button>
         <button id="mission-delete-search" type="button" class="mission-button danger" disabled><i class="fa-regular fa-trash-can"></i> Delete</button>
+        <button id="mission-risk-center" type="button" class="mission-button primary"><i class="fa-solid fa-shield-halved"></i> Risk center</button>
         <span id="mission-saved-search-description">Reusable forensic investigations stay on this monitor.</span>
       </div>
       <label class="mission-search">
@@ -147,6 +148,47 @@
         <label><span>Description</span><textarea id="mission-saved-search-description-input" maxlength="500" rows="3" placeholder="What should an operator investigate in this view?"></textarea></label>
         <div id="mission-saved-search-criteria" class="mission-saved-search-criteria"></div>
         <div class="mission-dialog-actions"><button id="mission-save-search-cancel" type="button" class="mission-button">Cancel</button><button type="submit" class="mission-button primary">Save investigation</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="mission-risk-dialog" class="mission-dialog mission-risk-dialog">
+      <div class="risk-center-shell">
+        <div class="mission-dialog-heading risk-center-heading">
+          <div><span class="mission-eyebrow">Phase 6.2</span><h3>Risk detection & review</h3><p>Rules reuse saved investigations; detections reference existing mission evidence.</p></div>
+          <div><button id="mission-risk-evaluate" type="button" class="mission-button primary"><i class="fa-solid fa-play"></i> Run rules</button><button id="mission-risk-close" type="button" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+        </div>
+        <div id="mission-risk-summary" class="risk-center-summary" aria-live="polite"></div>
+        <nav class="risk-center-tabs" aria-label="Risk center views">
+          <button id="mission-risk-detections-tab" type="button" class="active">Detection inbox</button>
+          <button id="mission-risk-rules-tab" type="button">Rules</button>
+        </nav>
+        <section id="mission-risk-detections-panel" class="risk-center-panel">
+          <div class="risk-center-controls">
+            <select id="mission-detection-active" aria-label="Detection activity"><option value="true">Active matches</option><option value="">All detections</option><option value="false">Inactive matches</option></select>
+            <select id="mission-detection-status" aria-label="Review status"><option value="">All review states</option><option value="open">Open</option><option value="acknowledged">Acknowledged</option><option value="investigating">Investigating</option><option value="resolved">Resolved</option><option value="dismissed">Dismissed</option></select>
+            <select id="mission-detection-severity" aria-label="Rule severity"><option value="">All severities</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select>
+          </div>
+          <div id="mission-detection-list" class="risk-center-list"><div class="mission-state">Loading detections…</div></div>
+        </section>
+        <section id="mission-risk-rules-panel" class="risk-center-panel hidden">
+          <div class="risk-center-controls"><p>A rule adds severity and review workflow to one existing saved investigation.</p><button id="mission-risk-rule-add" type="button" class="mission-button primary"><i class="fa-solid fa-plus"></i> New rule</button></div>
+          <div id="mission-risk-rule-list" class="risk-center-list"><div class="mission-state">Loading rules…</div></div>
+        </section>
+      </div>
+    </dialog>
+
+    <dialog id="mission-risk-rule-dialog" class="mission-dialog">
+      <form id="mission-risk-rule-form">
+        <div class="mission-dialog-heading"><div><span class="mission-eyebrow">Detection rule</span><h3 id="mission-risk-rule-title">New risk rule</h3></div><button id="mission-risk-rule-close" type="button" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+        <p>The saved investigation remains the single source of filtering criteria.</p>
+        <input id="mission-risk-rule-id" type="hidden">
+        <label><span>Name</span><input id="mission-risk-rule-name" required maxlength="120" placeholder="Example: Unsafe production changes"></label>
+        <label><span>Saved investigation</span><select id="mission-risk-rule-search" required></select></label>
+        <label><span>Severity</span><select id="mission-risk-rule-severity"><option value="critical">Critical</option><option value="high">High</option><option value="medium" selected>Medium</option><option value="low">Low</option></select></label>
+        <label><span>Description</span><textarea id="mission-risk-rule-description" maxlength="500" rows="3" placeholder="Why should this match be reviewed?"></textarea></label>
+        <label class="risk-rule-enabled"><input id="mission-risk-rule-enabled" type="checkbox" checked><span>Enabled</span></label>
+        <div id="mission-risk-rule-error" class="risk-rule-error" aria-live="polite"></div>
+        <div class="mission-dialog-actions"><button id="mission-risk-rule-cancel" type="button" class="mission-button">Cancel</button><button type="submit" class="mission-button primary">Save rule</button></div>
       </form>
     </dialog>
 

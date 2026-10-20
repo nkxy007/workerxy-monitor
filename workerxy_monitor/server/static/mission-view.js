@@ -2,7 +2,7 @@
   'use strict';
 
   const emptyFilters = () => ({ q: '', lifecycle: '', owner: '', risk: '', signal: '', approval: '', policy: '', verification: '', tool: '', resource: '', started_after: '', started_before: '' });
-  const state = { items: [], selectedId: null, detail: null, timeline: null, forensics: null, selectedEventId: null, offset: 0, hasMore: false, loading: false, pendingReload: false, loaded: false, tab: 'outcome', filters: emptyFilters(), savedSearches: [], activeSearchId: '', saveMode: 'create', eventFilters: { type: '', lane: '', status: '' } };
+  const state = { items: [], selectedId: null, detail: null, timeline: null, forensics: null, selectedEventId: null, offset: 0, hasMore: false, loading: false, pendingReload: false, loaded: false, tab: 'outcome', filters: emptyFilters(), savedSearches: [], activeSearchId: '', saveMode: 'create', riskRules: [], detections: [], riskTab: 'detections', eventFilters: { type: '', lane: '', status: '' } };
   const LIMIT = 50;
 
   function escapeHTML(value) {
@@ -313,6 +313,161 @@
     updateRoute();
   }
 
+  function filterChips(filters) {
+    const entries = Object.entries(filters || {});
+    return entries.length ? entries.map(([key, value]) =>
+      `<span class="risk-filter-chip"><strong>${escapeHTML(label(key))}</strong>${escapeHTML(key.startsWith('started_') ? toDateInput(value) : value)}</span>`
+    ).join('') : '<span class="risk-filter-chip">All missions</span>';
+  }
+
+  function setRiskTab(tab) {
+    state.riskTab = tab;
+    $('mission-risk-detections-tab').classList.toggle('active', tab === 'detections');
+    $('mission-risk-rules-tab').classList.toggle('active', tab === 'rules');
+    $('mission-risk-detections-panel').classList.toggle('hidden', tab !== 'detections');
+    $('mission-risk-rules-panel').classList.toggle('hidden', tab !== 'rules');
+  }
+
+  function renderRiskSummary() {
+    const active = state.detections.filter(item => item.active);
+    const open = active.filter(item => ['open', 'acknowledged', 'investigating'].includes(item.status));
+    const critical = open.filter(item => item.severity === 'critical');
+    $('mission-risk-summary').innerHTML = `
+      <div><span>Enabled rules</span><strong>${formatNumber(state.riskRules.filter(item => item.enabled).length)}</strong></div>
+      <div><span>Active matches</span><strong>${formatNumber(active.length)}</strong></div>
+      <div><span>Needs review</span><strong>${formatNumber(open.length)}</strong></div>
+      <div><span>Critical open</span><strong class="critical-count">${formatNumber(critical.length)}</strong></div>`;
+  }
+
+  function renderDetections() {
+    const container = $('mission-detection-list');
+    if (!state.detections.length) {
+      container.innerHTML = '<div class="mission-state"><i class="fa-regular fa-circle-check"></i><span>No detections match this inbox view. Run enabled rules after configuring one.</span></div>';
+      renderRiskSummary();
+      return;
+    }
+    const statusOptions = ['open', 'acknowledged', 'investigating', 'resolved', 'dismissed'];
+    container.innerHTML = state.detections.map(item => `<article class="risk-detection-card ${escapeHTML(item.severity)}${item.active ? '' : ' inactive'}" data-detection-id="${escapeHTML(item.detection_id)}">
+      <header><div><span class="mission-risk ${escapeHTML(item.severity)}">${escapeHTML(label(item.severity))}</span> <span class="detection-status ${escapeHTML(item.status)}">${escapeHTML(label(item.status))}</span>${item.active ? '' : ' <span class="detection-inactive">No longer matching</span>'}<h4>${escapeHTML(item.mission_title)}</h4></div><time>${escapeHTML(relativeTime(item.last_detected_at))}</time></header>
+      <p>${escapeHTML(item.mission_objective || 'No mission objective captured.')}</p>
+      <div class="risk-detection-rule"><strong>${escapeHTML(item.rule_name)}</strong><span>via ${escapeHTML(item.search_name)}</span></div>
+      <div class="risk-filter-chips">${filterChips(item.filters)}</div>
+      <small>${formatNumber(item.risk_signal_count)} forensic signals${item.source_refs.length ? ` · ${formatNumber(item.source_refs.length)} source references` : ''}</small>
+      <div class="risk-review-row">
+        <button type="button" class="mission-button" data-open-mission="${escapeHTML(item.mission_id)}"><i class="fa-solid fa-arrow-up-right-from-square"></i> Open mission</button>
+        <select data-review-status aria-label="Review status">${statusOptions.map(value => `<option value="${value}"${item.status === value ? ' selected' : ''}>${escapeHTML(label(value))}</option>`).join('')}</select>
+        <input data-review-note maxlength="1000" placeholder="Review note (optional)">
+        <button type="button" class="mission-button primary" data-save-review>Save review</button>
+      </div>
+    </article>`).join('');
+    container.querySelectorAll('[data-open-mission]').forEach(button => button.addEventListener('click', async () => {
+      $('mission-risk-dialog').close();
+      await selectMission(button.dataset.openMission, true);
+    }));
+    container.querySelectorAll('[data-save-review]').forEach(button => button.addEventListener('click', () => saveDetectionReview(button.closest('[data-detection-id]'))));
+    renderRiskSummary();
+  }
+
+  function renderRiskRules() {
+    const container = $('mission-risk-rule-list');
+    if (!state.riskRules.length) {
+      container.innerHTML = '<div class="mission-state"><i class="fa-solid fa-shield"></i><span>No rules yet. Create one from an existing saved investigation.</span></div>';
+      renderRiskSummary();
+      return;
+    }
+    container.innerHTML = state.riskRules.map(rule => `<article class="risk-rule-card" data-rule-id="${escapeHTML(rule.rule_id)}">
+      <header><div><span class="mission-risk ${escapeHTML(rule.severity)}">${escapeHTML(label(rule.severity))}</span><h4>${escapeHTML(rule.name)}</h4></div><span class="rule-state ${rule.enabled ? 'enabled' : ''}">${rule.enabled ? 'Enabled' : 'Paused'}</span></header>
+      <p>${escapeHTML(rule.description || 'No description.')}</p>
+      <div class="risk-detection-rule"><strong>${escapeHTML(rule.search_name)}</strong><span>Saved investigation criteria</span></div>
+      <div class="risk-filter-chips">${filterChips(rule.filters)}</div>
+      <footer><small>${rule.last_evaluated_at ? `Last evaluated ${escapeHTML(relativeTime(rule.last_evaluated_at))}` : 'Not evaluated yet'}</small><div><button type="button" class="mission-button" data-edit-rule>Edit</button><button type="button" class="mission-button danger" data-archive-rule>Archive</button></div></footer>
+    </article>`).join('');
+    container.querySelectorAll('[data-edit-rule]').forEach(button => button.addEventListener('click', () => openRiskRuleDialog(state.riskRules.find(rule => rule.rule_id === button.closest('[data-rule-id]').dataset.ruleId))));
+    container.querySelectorAll('[data-archive-rule]').forEach(button => button.addEventListener('click', () => archiveRiskRule(button.closest('[data-rule-id]').dataset.ruleId)));
+    renderRiskSummary();
+  }
+
+  async function loadRiskCenter() {
+    const params = new URLSearchParams();
+    const active = $('mission-detection-active').value;
+    if (active) params.set('active', active);
+    if ($('mission-detection-status').value) params.set('status', $('mission-detection-status').value);
+    if ($('mission-detection-severity').value) params.set('severity', $('mission-detection-severity').value);
+    const [rules, detections] = await Promise.all([
+      fetchJSON('/api/risk-rules'), fetchJSON(`/api/risk-detections?${params}`)
+    ]);
+    state.riskRules = rules.items || [];
+    state.detections = detections.items || [];
+    renderRiskRules();
+    renderDetections();
+  }
+
+  async function evaluateRiskRules() {
+    const button = $('mission-risk-evaluate');
+    button.disabled = true;
+    button.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Running';
+    try {
+      const result = await fetchJSON('/api/risk-rules/evaluate', { method: 'POST' });
+      await loadRiskCenter();
+      button.title = `${result.active_detections} active, ${result.new_detections} new`;
+    } finally {
+      button.disabled = false;
+      button.innerHTML = '<i class="fa-solid fa-play"></i> Run rules';
+    }
+  }
+
+  function openRiskRuleDialog(rule) {
+    const options = state.savedSearches.map(search => `<option value="${escapeHTML(search.search_id)}">${escapeHTML(search.name)}${search.builtin ? ' · preset' : ''}</option>`).join('');
+    $('mission-risk-rule-search').innerHTML = options || '<option value="">Create a saved investigation first</option>';
+    $('mission-risk-rule-id').value = rule?.rule_id || '';
+    $('mission-risk-rule-title').textContent = rule ? 'Edit risk rule' : 'New risk rule';
+    $('mission-risk-rule-name').value = rule?.name || '';
+    $('mission-risk-rule-search').value = rule?.search_id || state.activeSearchId || state.savedSearches[0]?.search_id || '';
+    $('mission-risk-rule-search').disabled = Boolean(rule?.detection_count);
+    $('mission-risk-rule-severity').value = rule?.severity || 'medium';
+    $('mission-risk-rule-description').value = rule?.description || '';
+    $('mission-risk-rule-enabled').checked = rule ? rule.enabled : true;
+    $('mission-risk-rule-error').textContent = '';
+    $('mission-risk-rule-dialog').showModal();
+    $('mission-risk-rule-name').focus();
+  }
+
+  async function submitRiskRule(event) {
+    event.preventDefault();
+    const ruleId = $('mission-risk-rule-id').value;
+    const payload = {
+      name: $('mission-risk-rule-name').value.trim(), search_id: $('mission-risk-rule-search').value,
+      severity: $('mission-risk-rule-severity').value,
+      description: $('mission-risk-rule-description').value.trim(), enabled: $('mission-risk-rule-enabled').checked
+    };
+    await fetchJSON(ruleId ? `/api/risk-rules/${encodeURIComponent(ruleId)}` : '/api/risk-rules', {
+      method: ruleId ? 'PUT' : 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+    });
+    $('mission-risk-rule-dialog').close();
+    await loadRiskCenter();
+  }
+
+  async function archiveRiskRule(ruleId) {
+    const rule = state.riskRules.find(item => item.rule_id === ruleId);
+    if (!rule || !global.confirm(`Archive risk rule “${rule.name}”? Its review history will be retained.`)) return;
+    await fetchJSON(`/api/risk-rules/${encodeURIComponent(ruleId)}`, { method: 'DELETE' });
+    await loadRiskCenter();
+  }
+
+  async function saveDetectionReview(card) {
+    const button = card.querySelector('[data-save-review]');
+    button.disabled = true;
+    try {
+      await fetchJSON(`/api/risk-detections/${encodeURIComponent(card.dataset.detectionId)}/reviews`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+          status: card.querySelector('[data-review-status]').value,
+          note: card.querySelector('[data-review-note]').value.trim(), reviewer: 'operator'
+        })
+      });
+      await loadRiskCenter();
+    } finally { button.disabled = false; }
+  }
+
   async function loadMissions(reset) {
     if (state.loading) {
       if (reset === true) state.pendingReload = true;
@@ -542,10 +697,23 @@
     $('mission-save-search-close')?.addEventListener('click', () => $('mission-save-search-dialog').close());
     $('mission-save-search-cancel')?.addEventListener('click', () => $('mission-save-search-dialog').close());
     $('mission-save-search-form')?.addEventListener('submit', event => submitSavedSearch(event).catch(error => { $('mission-saved-search-criteria').innerHTML = `<span>${escapeHTML(error.message)}</span>`; }));
+    $('mission-risk-center')?.addEventListener('click', () => {
+      $('mission-risk-dialog').showModal();
+      loadRiskCenter().catch(error => { $('mission-detection-list').innerHTML = `<div class="mission-state">${escapeHTML(error.message)}</div>`; });
+    });
+    $('mission-risk-close')?.addEventListener('click', () => $('mission-risk-dialog').close());
+    $('mission-risk-detections-tab')?.addEventListener('click', () => setRiskTab('detections'));
+    $('mission-risk-rules-tab')?.addEventListener('click', () => setRiskTab('rules'));
+    ['mission-detection-active', 'mission-detection-status', 'mission-detection-severity'].forEach(id => $(id)?.addEventListener('change', () => loadRiskCenter().catch(error => { $('mission-detection-list').innerHTML = `<div class="mission-state">${escapeHTML(error.message)}</div>`; })));
+    $('mission-risk-evaluate')?.addEventListener('click', () => evaluateRiskRules().catch(error => { $('mission-detection-list').innerHTML = `<div class="mission-state">${escapeHTML(error.message)}</div>`; }));
+    $('mission-risk-rule-add')?.addEventListener('click', () => openRiskRuleDialog());
+    $('mission-risk-rule-close')?.addEventListener('click', () => $('mission-risk-rule-dialog').close());
+    $('mission-risk-rule-cancel')?.addEventListener('click', () => $('mission-risk-rule-dialog').close());
+    $('mission-risk-rule-form')?.addEventListener('submit', event => submitRiskRule(event).catch(error => { $('mission-risk-rule-error').textContent = error.message; }));
     $('mission-refresh')?.addEventListener('click', async () => {
       const button = $('mission-refresh');
       button.disabled = true;
-      try { await fetchJSON('/api/missions/refresh', { method: 'POST' }); state.loaded = false; await loadMissions(true); }
+      try { await fetchJSON('/api/missions/refresh', { method: 'POST' }); state.loaded = false; await loadMissions(true); if ($('mission-risk-dialog').open) await loadRiskCenter(); }
       catch (error) { $('mission-health').innerHTML = `<span class="mission-health-pill bad">${escapeHTML(error.message)}</span>`; }
       finally { button.disabled = false; }
     });

@@ -12,7 +12,7 @@ Last updated: 2026-10-20
 | Phase 3 — Mission-first UI shell | Complete | Mission Control is now the default view, with attention-first inbox, health and quality signals, filtering, pagination, responsive mission detail, outcome/activity/message/execution/quality sections, shareable selection/filter state, and trace drill-down. The existing Trace & Replay view remains intact. |
 | Phase 4 — Investigation timeline and execution drill-down | Complete | Durable normalized events, action/evidence projections, semantic tool cards, filters, narrative timeline, parallel lanes, derived critical path, partial-data warnings, execution playback, and bidirectional mission/span drill-down. |
 | Phase 5 — Evidence, change, and state visibility | Complete | Durable findings, artifacts, changes, explainable risk signals, authorization/policy/verification chains, snapshot-backed state diffs, explicit unavailable-state handling, Evidence/Changes views, and forensic mission search. |
-| Phase 6 — Quality, analytics, and automated detection | In progress | Phase 6.1 complete: durable saved investigations, built-in forensic presets, advanced criteria, and operator CRUD. Next: configurable risk rules and review workflow. |
+| Phase 6 — Quality, analytics, and automated detection | In progress | Phase 6.1 and 6.2 complete: durable saved investigations, configurable rules that reuse those criteria, automated mission detections, and persistent operator review history. Next: 6.3 trend analytics and quality reporting. |
 | Phase 7 | Not started | Live operation and hardening. |
 
 ### Phase 1–5 API contract
@@ -24,6 +24,8 @@ Last updated: 2026-10-20
 - `GET /api/missions/{mission_id}/forensics` — findings, artifacts, mutations, authorization/policy/verification chains, state availability, and explainable risk signals.
 - `POST /api/missions/refresh` — explicit rebuild of derived mission/run/investigation/forensic projections without changing source telemetry.
 - `GET/POST /api/mission-searches` and `PUT/DELETE /api/mission-searches/{search_id}` — durable built-in and operator-defined mission investigations.
+- `GET/POST /api/risk-rules`, `PUT/DELETE /api/risk-rules/{rule_id}`, and `POST /api/risk-rules/evaluate` — configurable detection rules backed by Phase 6.1 saved investigations.
+- `GET /api/risk-detections` and `GET/POST /api/risk-detections/{detection_id}[/reviews]` — active/historical detections and append-only operator review decisions.
 - Existing trace, evaluation, analytics, benchmark, CLI, and static UI contracts are unchanged.
 
 Mission projections are derived and rebuildable. Source traces and spans remain authoritative. Trace status is never rewritten merely because a run is stale; staleness is exposed as a quality flag and mission lifecycle instead.
@@ -85,6 +87,18 @@ Phase 5 verification covers additive migration v3, deterministic forensic projec
 - Mission criteria now include policy status, affected resource, and mission start-date boundaries in addition to text, lifecycle, owner, risk, signal, authorization, verification, source, and tool.
 - Server-side validation rejects unsupported criteria, invalid value types, reversed date ranges, and attempts to alter built-in presets.
 - Mission Control exposes saved investigations ahead of ad hoc filters, with a bounded save dialog and responsive advanced-filter controls.
+
+### Phase 6.2 delivered — configurable detection and review
+
+- Additive migration v5 introduces risk-rule, detection, and append-only review tables. Review state is intentionally separate from rebuildable Phase 5 forensic projections, so projection refreshes cannot erase operator decisions.
+- Rules reference a Phase 6.1 saved investigation instead of copying its filters or implementing a second query language. Phase 5 remains the sole producer of forensic facts and risk signals.
+- Rule evaluation uses the existing mission-search execution path, preserves one durable detection per rule/mission pair, marks matches active or inactive, and never reopens a resolved or dismissed review automatically.
+- Mission projection refresh now evaluates enabled rules after rebuilding forensics. Operators can also run rules explicitly from the Risk Center.
+- Risk Center provides an active/historical detection inbox, severity and review-state filters, mission drill-down, configurable rule CRUD, and open/acknowledged/investigating/resolved/dismissed workflow with notes.
+- Archiving a rule pauses it and retains its detection/review history. Saved investigations referenced by rules are protected from deletion to keep every historical detection explainable.
+- Referenced saved investigations are also protected from edits, and a rule cannot switch investigations after its first detection. This prevents historical reviews from silently acquiring different criteria.
+
+Phase 6.2 verification covers additive migration v5, indexed inbox/review paths, saved-investigation reuse, API validation, automated evaluation, active/inactive transitions, review persistence across projection rebuilds, immutable historical criteria, rule archival, UI contracts, and desktop/mobile browser acceptance against a disposable database copy. The full suite passes with `70 passed`; the live telemetry store was not modified.
 
 Phase 6.1 verification covers migration and index use, preset seeding, durable CRUD, built-in protection, filter validation, resource/date filtering, URL preservation, and browser create/update/delete flows. The full suite passes with `67 passed`. A disposable copy of current telemetry migrated with database integrity intact; all nine presets and a custom saved investigation persisted after reopening the database. Desktop and 390×844 mobile browser checks completed without API failures, script errors, or document-level overflow.
 

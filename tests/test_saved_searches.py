@@ -22,7 +22,7 @@ async def test_saved_search_migration_seeds_durable_builtins(tmp_path):
         "mutation_approval_unknown", "unverified_change", "failed_rollback",
     }
     with sqlite3.connect(path) as conn:
-        assert {row[0] for row in conn.execute("SELECT version FROM schema_migrations")} == {1, 2, 3, 4}
+        assert {row[0] for row in conn.execute("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5}
         plan = " ".join(str(value) for row in conn.execute(
             "EXPLAIN QUERY PLAN SELECT * FROM mission_saved_searches ORDER BY builtin DESC, name"
         ) for value in row)

@@ -10,6 +10,7 @@ import json
 import logging
 import re
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 import aiosqlite
@@ -31,6 +32,9 @@ from workerxy_monitor.models.investigation import (
 )
 from workerxy_monitor.models.forensic import (
     ForensicArtifact, ForensicChange, ForensicFinding, MissionForensics, MissionRiskSignal,
+)
+from workerxy_monitor.models.detection import (
+    MissionDetectionReview, MissionRiskDetection, MissionRiskRule,
 )
 
 logger = logging.getLogger("workerxy_monitor.db")
@@ -247,6 +251,7 @@ class TraceDB:
         self.db_path = Path(db_path) if db_path else resolve_default_db_path()
         self._initialize_lock = asyncio.Lock()
         self._quality_lock = asyncio.Lock()
+        self._risk_rule_lock = asyncio.Lock()
         self._initialized = False
         self._quality_refreshed_at = 0.0
         self._fresh_investigation_missions: set[str] = set()
@@ -565,6 +570,51 @@ class TraceDB:
                 );
                 CREATE INDEX IF NOT EXISTS idx_mission_saved_searches_builtin_name
                     ON mission_saved_searches(builtin DESC, name);
+
+                CREATE TABLE IF NOT EXISTS mission_risk_rules (
+                    rule_id           TEXT PRIMARY KEY,
+                    search_id         TEXT NOT NULL,
+                    name              TEXT NOT NULL,
+                    description       TEXT NOT NULL DEFAULT '',
+                    severity          TEXT NOT NULL DEFAULT 'medium',
+                    enabled           INTEGER NOT NULL DEFAULT 1,
+                    archived          INTEGER NOT NULL DEFAULT 0,
+                    created_at        REAL NOT NULL,
+                    updated_at        REAL NOT NULL,
+                    last_evaluated_at REAL
+                );
+                CREATE INDEX IF NOT EXISTS idx_mission_risk_rules_active
+                    ON mission_risk_rules(archived, enabled, severity);
+                CREATE INDEX IF NOT EXISTS idx_mission_risk_rules_search
+                    ON mission_risk_rules(search_id, archived);
+
+                CREATE TABLE IF NOT EXISTS mission_risk_detections (
+                    detection_id      TEXT PRIMARY KEY,
+                    rule_id           TEXT NOT NULL,
+                    mission_id        TEXT NOT NULL,
+                    status            TEXT NOT NULL DEFAULT 'open',
+                    active            INTEGER NOT NULL DEFAULT 1,
+                    first_detected_at REAL NOT NULL,
+                    last_detected_at  REAL NOT NULL,
+                    last_reviewed_at  REAL,
+                    UNIQUE(rule_id, mission_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_mission_risk_detections_inbox
+                    ON mission_risk_detections(active, status, last_detected_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_mission_risk_detections_mission
+                    ON mission_risk_detections(mission_id, last_detected_at DESC);
+
+                CREATE TABLE IF NOT EXISTS mission_detection_reviews (
+                    review_id       TEXT PRIMARY KEY,
+                    detection_id    TEXT NOT NULL,
+                    previous_status TEXT NOT NULL,
+                    new_status      TEXT NOT NULL,
+                    note            TEXT NOT NULL DEFAULT '',
+                    reviewer        TEXT NOT NULL DEFAULT 'operator',
+                    created_at      REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_mission_detection_reviews_detection
+                    ON mission_detection_reviews(detection_id, created_at DESC);
             """)
 
             # Additive migrations preserve the existing trace UI and database.
@@ -604,6 +654,10 @@ class TraceDB:
             await conn.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at, description) VALUES(4, ?, ?)",
                 (now, "Durable mission saved searches and forensic presets"),
+            )
+            await conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations(version, applied_at, description) VALUES(5, ?, ?)",
+                (now, "Configurable mission risk rules and durable detection reviews"),
             )
             await conn.execute("PRAGMA optimize")
             await conn.commit()
@@ -1811,6 +1865,11 @@ class TraceDB:
             raise ValueError("Built-in searches cannot be modified.")
         async with aiosqlite.connect(self.db_path) as conn:
             await conn.execute("PRAGMA busy_timeout=5000")
+            async with conn.execute(
+                "SELECT COUNT(*) FROM mission_risk_rules WHERE search_id=?", (search_id,)
+            ) as cursor:
+                if int((await cursor.fetchone())[0]):
+                    raise ValueError("Saved searches referenced by risk rules cannot be modified.")
             await conn.execute(
                 "UPDATE mission_saved_searches SET name=?,description=?,filters_json=?,updated_at=? WHERE search_id=?",
                 (name, description, json.dumps(filters, sort_keys=True), time.time(), search_id),
@@ -1826,9 +1885,248 @@ class TraceDB:
             raise ValueError("Built-in searches cannot be deleted.")
         async with aiosqlite.connect(self.db_path) as conn:
             await conn.execute("PRAGMA busy_timeout=5000")
+            async with conn.execute(
+                "SELECT COUNT(*) FROM mission_risk_rules WHERE search_id=?", (search_id,)
+            ) as cursor:
+                if int((await cursor.fetchone())[0]):
+                    raise ValueError("Saved searches referenced by risk rules cannot be deleted.")
             await conn.execute("DELETE FROM mission_saved_searches WHERE search_id=?", (search_id,))
             await conn.commit()
         return True
+
+    @staticmethod
+    def _risk_rule_from_row(row: Dict[str, Any]) -> MissionRiskRule:
+        return MissionRiskRule(
+            rule_id=row["rule_id"], search_id=row["search_id"],
+            search_name=row.get("search_name") or "Missing saved investigation",
+            name=row["name"], description=row.get("description") or "",
+            severity=row.get("severity") or "medium", enabled=bool(row.get("enabled")),
+            archived=bool(row.get("archived")), detection_count=int(row.get("detection_count") or 0),
+            filters=_safe_json_loads_dict(row.get("filters_json")),
+            created_at=float(row["created_at"]), updated_at=float(row["updated_at"]),
+            last_evaluated_at=row.get("last_evaluated_at"),
+        )
+
+    async def list_mission_risk_rules(self, *, include_archived: bool = False) -> List[MissionRiskRule]:
+        await self.initialize()
+        where = "" if include_archived else " WHERE r.archived=0"
+        async with aiosqlite.connect(self.db_path) as conn:
+            conn.row_factory = aiosqlite.Row
+            async with conn.execute(
+                "SELECT r.*,s.name AS search_name,s.filters_json,(SELECT COUNT(*) FROM mission_risk_detections d WHERE d.rule_id=r.rule_id) AS detection_count FROM mission_risk_rules r "
+                f"LEFT JOIN mission_saved_searches s ON s.search_id=r.search_id{where} "
+                "ORDER BY r.enabled DESC, CASE r.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 "
+                "WHEN 'medium' THEN 2 ELSE 3 END, r.name COLLATE NOCASE"
+            ) as cursor:
+                return [self._risk_rule_from_row(dict(row)) for row in await cursor.fetchall()]
+
+    async def get_mission_risk_rule(self, rule_id: str) -> Optional[MissionRiskRule]:
+        await self.initialize()
+        async with aiosqlite.connect(self.db_path) as conn:
+            conn.row_factory = aiosqlite.Row
+            async with conn.execute(
+                "SELECT r.*,s.name AS search_name,s.filters_json,(SELECT COUNT(*) FROM mission_risk_detections d WHERE d.rule_id=r.rule_id) AS detection_count FROM mission_risk_rules r "
+                "LEFT JOIN mission_saved_searches s ON s.search_id=r.search_id WHERE r.rule_id=?",
+                (rule_id,),
+            ) as cursor:
+                row = await cursor.fetchone()
+        return self._risk_rule_from_row(dict(row)) if row else None
+
+    async def create_mission_risk_rule(
+        self, rule_id: str, search_id: str, name: str, description: str,
+        severity: str, enabled: bool,
+    ) -> MissionRiskRule:
+        if await self.get_mission_saved_search(search_id) is None:
+            raise ValueError(f"Saved investigation '{search_id}' not found.")
+        now = time.time()
+        async with aiosqlite.connect(self.db_path) as conn:
+            await conn.execute("PRAGMA busy_timeout=5000")
+            await conn.execute(
+                "INSERT INTO mission_risk_rules VALUES(?,?,?,?,?,?,0,?,?,NULL)",
+                (rule_id, search_id, name, description, severity, int(enabled), now, now),
+            )
+            await conn.commit()
+        result = await self.get_mission_risk_rule(rule_id)
+        assert result is not None
+        return result
+
+    async def update_mission_risk_rule(
+        self, rule_id: str, search_id: str, name: str, description: str,
+        severity: str, enabled: bool,
+    ) -> Optional[MissionRiskRule]:
+        existing = await self.get_mission_risk_rule(rule_id)
+        if existing is None or existing.archived:
+            return None
+        if await self.get_mission_saved_search(search_id) is None:
+            raise ValueError(f"Saved investigation '{search_id}' not found.")
+        if existing.search_id != search_id and existing.detection_count:
+            raise ValueError("A rule's saved investigation cannot change after detections exist; archive it and create a new rule.")
+        async with aiosqlite.connect(self.db_path) as conn:
+            await conn.execute("PRAGMA busy_timeout=5000")
+            await conn.execute(
+                "UPDATE mission_risk_rules SET search_id=?,name=?,description=?,severity=?,enabled=?,updated_at=? WHERE rule_id=?",
+                (search_id, name, description, severity, int(enabled), time.time(), rule_id),
+            )
+            if not enabled:
+                await conn.execute("UPDATE mission_risk_detections SET active=0 WHERE rule_id=?", (rule_id,))
+            await conn.commit()
+        return await self.get_mission_risk_rule(rule_id)
+
+    async def archive_mission_risk_rule(self, rule_id: str) -> Optional[bool]:
+        existing = await self.get_mission_risk_rule(rule_id)
+        if existing is None or existing.archived:
+            return None
+        async with aiosqlite.connect(self.db_path) as conn:
+            await conn.execute("PRAGMA busy_timeout=5000")
+            await conn.execute(
+                "UPDATE mission_risk_rules SET archived=1,enabled=0,updated_at=? WHERE rule_id=?",
+                (time.time(), rule_id),
+            )
+            await conn.execute("UPDATE mission_risk_detections SET active=0 WHERE rule_id=?", (rule_id,))
+            await conn.commit()
+        return True
+
+    async def _missions_matching_saved_filters(self, filters: Dict[str, Any]) -> List[Mission]:
+        argument_names = {
+            "q": "query", "lifecycle": "lifecycle", "owner": "owner", "source": "source",
+            "risk": "risk_level", "signal": "signal_type", "approval": "approval_status",
+            "policy": "policy_status", "verification": "verification_status", "tool": "tool_name",
+            "resource": "resource", "started_after": "started_after", "started_before": "started_before",
+        }
+        arguments = {argument_names[key]: value for key, value in filters.items() if key in argument_names}
+        matches: List[Mission] = []
+        offset = 0
+        while True:
+            page = await self.list_missions(limit=500, offset=offset, **arguments)
+            matches.extend(page)
+            if len(page) < 500:
+                return matches
+            offset += len(page)
+
+    async def evaluate_mission_risk_rules(self) -> Dict[str, int]:
+        """Evaluate enabled rules using the exact saved-search query path from Phase 6.1."""
+        async with self._risk_rule_lock:
+            rules = [rule for rule in await self.list_mission_risk_rules() if rule.enabled]
+            totals = {"rules_evaluated": 0, "active_detections": 0, "new_detections": 0}
+            for rule in rules:
+                matches = await self._missions_matching_saved_filters(rule.filters)
+                evaluated_at = time.time()
+                async with aiosqlite.connect(self.db_path) as conn:
+                    await conn.execute("PRAGMA busy_timeout=5000")
+                    await conn.execute("UPDATE mission_risk_detections SET active=0 WHERE rule_id=?", (rule.rule_id,))
+                    for mission in matches:
+                        detection_id = f"detection-{uuid.uuid4()}"
+                        cursor = await conn.execute(
+                            """INSERT INTO mission_risk_detections(
+                                   detection_id,rule_id,mission_id,status,active,first_detected_at,last_detected_at,last_reviewed_at
+                               ) VALUES(?,?,?,'open',1,?,?,NULL)
+                               ON CONFLICT(rule_id,mission_id) DO UPDATE SET
+                                   active=1,last_detected_at=excluded.last_detected_at""",
+                            (detection_id, rule.rule_id, mission.mission_id, evaluated_at, evaluated_at),
+                        )
+                        if cursor.rowcount == 1:
+                            async with conn.execute(
+                                "SELECT detection_id FROM mission_risk_detections WHERE rule_id=? AND mission_id=?",
+                                (rule.rule_id, mission.mission_id),
+                            ) as existing_cursor:
+                                stored_id = (await existing_cursor.fetchone())[0]
+                            if stored_id == detection_id:
+                                totals["new_detections"] += 1
+                    await conn.execute(
+                        "UPDATE mission_risk_rules SET last_evaluated_at=?,updated_at=updated_at WHERE rule_id=?",
+                        (evaluated_at, rule.rule_id),
+                    )
+                    await conn.commit()
+                totals["rules_evaluated"] += 1
+                totals["active_detections"] += len(matches)
+            return totals
+
+    @staticmethod
+    def _detection_from_row(row: Dict[str, Any]) -> MissionRiskDetection:
+        return MissionRiskDetection(
+            detection_id=row["detection_id"], rule_id=row["rule_id"],
+            rule_name=row.get("rule_name") or "Archived rule", search_id=row.get("search_id") or "",
+            search_name=row.get("search_name") or "Missing saved investigation",
+            mission_id=row["mission_id"], mission_title=row.get("mission_title") or row["mission_id"],
+            mission_objective=row.get("mission_objective") or "",
+            mission_risk_level=row.get("mission_risk_level") or "none",
+            severity=row.get("severity") or "medium", status=row.get("status") or "open",
+            active=bool(row.get("active")), filters=_safe_json_loads_dict(row.get("filters_json")),
+            risk_signal_count=int(row.get("risk_signal_count") or 0),
+            source_refs=_safe_json_loads(row.get("source_refs_json"), []) or [],
+            first_detected_at=float(row["first_detected_at"]),
+            last_detected_at=float(row["last_detected_at"]),
+            last_reviewed_at=row.get("last_reviewed_at"), reviews=[],
+        )
+
+    async def list_mission_risk_detections(
+        self, *, status: Optional[str] = None, severity: Optional[str] = None,
+        active: Optional[bool] = None, rule_id: Optional[str] = None,
+        detection_id: Optional[str] = None, limit: int = 100, offset: int = 0,
+    ) -> List[MissionRiskDetection]:
+        await self.initialize()
+        clauses: List[str] = []
+        params: List[Any] = []
+        for clause, value in (("d.status=?", status), ("r.severity=?", severity), ("d.rule_id=?", rule_id), ("d.detection_id=?", detection_id)):
+            if value is not None:
+                clauses.append(clause)
+                params.append(value)
+        if active is not None:
+            clauses.append("d.active=?")
+            params.append(int(active))
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        source_refs = """COALESCE((SELECT json_group_array(DISTINCT s.source_ref)
+            FROM mission_risk_signals s WHERE s.mission_id=d.mission_id AND s.source_ref IS NOT NULL
+            AND (json_extract(ms.filters_json,'$.signal') IS NULL
+                 OR s.signal_type=json_extract(ms.filters_json,'$.signal'))), '[]') AS source_refs_json"""
+        async with aiosqlite.connect(self.db_path) as conn:
+            conn.row_factory = aiosqlite.Row
+            async with conn.execute(
+                "SELECT d.*,r.name AS rule_name,r.search_id,r.severity,ms.name AS search_name,ms.filters_json,"
+                "m.title AS mission_title,m.objective AS mission_objective,m.risk_level AS mission_risk_level,"
+                f"m.risk_signal_count,{source_refs} FROM mission_risk_detections d "
+                "JOIN mission_risk_rules r ON r.rule_id=d.rule_id "
+                "LEFT JOIN mission_saved_searches ms ON ms.search_id=r.search_id "
+                f"LEFT JOIN missions m ON m.mission_id=d.mission_id{where} "
+                "ORDER BY d.active DESC, CASE r.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 "
+                "WHEN 'medium' THEN 2 ELSE 3 END, d.last_detected_at DESC LIMIT ? OFFSET ?",
+                (*params, max(1, min(int(limit), 500)), max(0, int(offset))),
+            ) as cursor:
+                return [self._detection_from_row(dict(row)) for row in await cursor.fetchall()]
+
+    async def get_mission_risk_detection(self, detection_id: str) -> Optional[MissionRiskDetection]:
+        items = await self.list_mission_risk_detections(detection_id=detection_id, limit=1)
+        detection = items[0] if items else None
+        if detection is None:
+            return None
+        async with aiosqlite.connect(self.db_path) as conn:
+            conn.row_factory = aiosqlite.Row
+            async with conn.execute(
+                "SELECT * FROM mission_detection_reviews WHERE detection_id=? ORDER BY created_at DESC",
+                (detection_id,),
+            ) as cursor:
+                detection.reviews = [MissionDetectionReview(**dict(row)) for row in await cursor.fetchall()]
+        return detection
+
+    async def review_mission_risk_detection(
+        self, detection_id: str, new_status: str, note: str, reviewer: str,
+    ) -> Optional[MissionRiskDetection]:
+        detection = await self.get_mission_risk_detection(detection_id)
+        if detection is None:
+            return None
+        now = time.time()
+        async with aiosqlite.connect(self.db_path) as conn:
+            await conn.execute("PRAGMA busy_timeout=5000")
+            await conn.execute(
+                "INSERT INTO mission_detection_reviews VALUES(?,?,?,?,?,?,?)",
+                (f"review-{uuid.uuid4()}", detection_id, detection.status, new_status, note, reviewer, now),
+            )
+            await conn.execute(
+                "UPDATE mission_risk_detections SET status=?,last_reviewed_at=? WHERE detection_id=?",
+                (new_status, now, detection_id),
+            )
+            await conn.commit()
+        return await self.get_mission_risk_detection(detection_id)
 
     async def get_mission(self, mission_id: str) -> Optional[Mission]:
         await self.ensure_mission_projection()

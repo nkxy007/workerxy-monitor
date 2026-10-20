@@ -8,7 +8,7 @@ import logging
 import os
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
@@ -69,6 +69,20 @@ class MissionSavedSearchInput(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     description: str = Field(default="", max_length=500)
     filters: Dict[str, Any] = Field(default_factory=dict)
+
+
+class MissionRiskRuleInput(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=500)
+    search_id: str = Field(min_length=1, max_length=200)
+    severity: Literal["low", "medium", "high", "critical"] = "medium"
+    enabled: bool = True
+
+
+class MissionDetectionReviewInput(BaseModel):
+    status: Literal["open", "acknowledged", "investigating", "resolved", "dismissed"]
+    note: str = Field(default="", max_length=1000)
+    reviewer: str = Field(default="operator", min_length=1, max_length=120)
 
 
 def _normalize_mission_search_filters(filters: Dict[str, Any]) -> Dict[str, Any]:
@@ -218,6 +232,102 @@ async def delete_mission_saved_search(search_id: str):
         raise HTTPException(status_code=404, detail=f"Saved search '{search_id}' not found.")
 
 
+@router.get("/risk-rules")
+async def list_mission_risk_rules(include_archived: bool = Query(default=False)):
+    db = get_trace_db()
+    items = await db.list_mission_risk_rules(include_archived=include_archived)
+    return {"items": [item.model_dump(mode="json") for item in items]}
+
+
+@router.post("/risk-rules", status_code=201)
+async def create_mission_risk_rule(payload: MissionRiskRuleInput):
+    db = get_trace_db()
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="Risk rule name cannot be blank.")
+    try:
+        item = await db.create_mission_risk_rule(
+            f"rule-{uuid.uuid4()}", payload.search_id, name,
+            payload.description.strip(), payload.severity, payload.enabled,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return item.model_dump(mode="json")
+
+
+@router.post("/risk-rules/evaluate")
+async def evaluate_mission_risk_rules():
+    db = get_trace_db()
+    return {"status": "completed", **await db.evaluate_mission_risk_rules()}
+
+
+@router.put("/risk-rules/{rule_id}")
+async def update_mission_risk_rule(rule_id: str, payload: MissionRiskRuleInput):
+    db = get_trace_db()
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="Risk rule name cannot be blank.")
+    try:
+        item = await db.update_mission_risk_rule(
+            rule_id, payload.search_id, name, payload.description.strip(),
+            payload.severity, payload.enabled,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    if item is None:
+        raise HTTPException(status_code=404, detail=f"Risk rule '{rule_id}' not found.")
+    return item.model_dump(mode="json")
+
+
+@router.delete("/risk-rules/{rule_id}", status_code=204)
+async def archive_mission_risk_rule(rule_id: str):
+    db = get_trace_db()
+    if await db.archive_mission_risk_rule(rule_id) is None:
+        raise HTTPException(status_code=404, detail=f"Risk rule '{rule_id}' not found.")
+
+
+@router.get("/risk-detections")
+async def list_mission_risk_detections(
+    status: Optional[Literal["open", "acknowledged", "investigating", "resolved", "dismissed"]] = Query(default=None),
+    severity: Optional[Literal["low", "medium", "high", "critical"]] = Query(default=None),
+    active: Optional[bool] = Query(default=None),
+    rule_id: Optional[str] = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+):
+    db = get_trace_db()
+    items = await db.list_mission_risk_detections(
+        status=status, severity=severity, active=active, rule_id=rule_id,
+        limit=limit + 1, offset=offset,
+    )
+    has_more = len(items) > limit
+    return {
+        "items": [item.model_dump(mode="json") for item in items[:limit]],
+        "limit": limit, "offset": offset,
+        "next_offset": offset + limit if has_more else None, "has_more": has_more,
+    }
+
+
+@router.get("/risk-detections/{detection_id}")
+async def get_mission_risk_detection(detection_id: str):
+    db = get_trace_db()
+    item = await db.get_mission_risk_detection(detection_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail=f"Risk detection '{detection_id}' not found.")
+    return item.model_dump(mode="json")
+
+
+@router.post("/risk-detections/{detection_id}/reviews")
+async def review_mission_risk_detection(detection_id: str, payload: MissionDetectionReviewInput):
+    db = get_trace_db()
+    item = await db.review_mission_risk_detection(
+        detection_id, payload.status, payload.note.strip(), payload.reviewer.strip(),
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail=f"Risk detection '{detection_id}' not found.")
+    return item.model_dump(mode="json")
+
+
 @router.get("/missions/{mission_id}")
 async def get_mission(mission_id: str):
     """Return one mission with ordered runs and trace references."""
@@ -237,7 +347,8 @@ async def refresh_missions():
     projection = await db.refresh_mission_projection()
     investigation = await db.refresh_investigation_projection()
     forensics = await db.refresh_forensic_projection()
-    return {"status": "completed", **projection, **investigation, **forensics}
+    detections = await db.evaluate_mission_risk_rules()
+    return {"status": "completed", **projection, **investigation, **forensics, **detections}
 
 
 @router.get("/missions/{mission_id}/timeline")
