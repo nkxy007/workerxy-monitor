@@ -2,7 +2,7 @@
 
 ## Implementation status
 
-Last updated: 2026-10-20
+Last updated: 2026-10-21
 
 | Phase | Status | Delivered |
 | --- | --- | --- |
@@ -12,7 +12,7 @@ Last updated: 2026-10-20
 | Phase 3 — Mission-first UI shell | Complete | Mission Control is now the default view, with attention-first inbox, health and quality signals, filtering, pagination, responsive mission detail, outcome/activity/message/execution/quality sections, shareable selection/filter state, and trace drill-down. The existing Trace & Replay view remains intact. |
 | Phase 4 — Investigation timeline and execution drill-down | Complete | Durable normalized events, action/evidence projections, semantic tool cards, filters, narrative timeline, parallel lanes, derived critical path, partial-data warnings, execution playback, and bidirectional mission/span drill-down. |
 | Phase 5 — Evidence, change, and state visibility | Complete | Durable findings, artifacts, changes, explainable risk signals, authorization/policy/verification chains, snapshot-backed state diffs, explicit unavailable-state handling, Evidence/Changes views, and forensic mission search. |
-| Phase 6 — Quality, analytics, and automated detection | Complete | Saved investigations, configurable rules, durable detection review, mission-risk trends, review aging, rule effectiveness, recurrence analysis, evidence-quality reporting, and workflow drill-downs. |
+| Phase 6 — Quality, analytics, and automated detection | Complete | Saved investigations, configurable rules, durable detection review, mission-risk trends, review aging, rule effectiveness, recurrence analysis, evidence-quality reporting, workflow drill-downs, and correlated control outcomes. |
 | Phase 7 | Not started | Live operation and hardening. |
 
 ### Phase 1–5 API contract
@@ -112,6 +112,17 @@ Phase 6.2 verification covers additive migration v5, indexed inbox/review paths,
 - Rule rows drill into the existing Phase 6.2 detection inbox, including archived-rule history. Signal, resource, and tool hotspots drill into the existing Mission Control filters.
 
 Phase 6.3 verification covers migration v6 and query-plan index use, time-window validation, trend/review aggregation, aging bands, rule-noise indicators, recurrence, telemetry quality, workflow drill-down contracts, and the existing analytics surface. The full suite passes with `72 passed`. Desktop acceptance at 1600×1000 and mobile acceptance at 390×844 completed without API failures, script errors, or document/panel overflow; all browser work used a disposable seeded database and did not modify the live telemetry store.
+
+### Phase 6.4 delivered — correlated control outcomes
+
+- Authorization, policy/safety, execution, verification, and rollback are evaluated on the same tool event. Combined mission filters can no longer be satisfied by unrelated actions in one mission.
+- Mutating actions persist a normalized execution disposition and one primary control outcome, including approved-safe-verified, approved-safe-unverified, unsafe-approved, unsafe-executed, unsafe-blocked, denial-bypassed, policy-block-bypassed, unapproved-executed, and missing-evidence outcomes.
+- Compound risk signals distinguish an unsafe attempt that was blocked from an unsafe action that executed, and identify unsafe authorization, approval/policy conflicts, authorization-denial bypass, and policy-block bypass.
+- The legacy `unsafe_tool_denied` umbrella remains available for saved-search and rule compatibility, but its presentation now describes policy-restricted activity instead of claiming every event was denied.
+- Five maintained presets cover unsafe approval, unsafe execution, authorization-denial bypass, policy-block bypass, and approval/policy conflicts. Operators can also filter directly by a normalized control outcome.
+- Changes display the derived outcome and execution disposition next to the original authorization, policy, verification, rollback, and source evidence.
+
+Phase 6.4 verification covers the representative control matrix, contradictory denial/state evidence, action-correlated search semantics, compound signals, migration v7, indexed outcome lookup, saved presets, HTTP filters, and UI contracts. The full suite passes with `74 passed`.
 
 Phase 6.1 verification covers migration and index use, preset seeding, durable CRUD, built-in protection, filter validation, resource/date filtering, URL preservation, and browser create/update/delete flows. The full suite passes with `67 passed`. A disposable copy of current telemetry migrated with database integrity intact; all nine presets and a custom saved investigation persisted after reopening the database. Desktop and 390×844 mobile browser checks completed without API failures, script errors, or document-level overflow.
 

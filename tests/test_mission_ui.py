@@ -77,10 +77,14 @@ def test_saved_investigations_support_presets_crud_and_advanced_filters():
     assert 'id="mission-saved-search"' in html
     assert 'id="mission-save-search-dialog"' in html
     assert 'id="mission-policy"' in html
+    assert 'id="mission-outcome"' in html
     assert 'id="mission-resource"' in html
     assert 'id="mission-started-after"' in html
     assert 'id="mission-started-before"' in html
     assert "/api/mission-searches" in script
+    assert "unsafe_action_approved" in script
+    assert "authorization_denial_bypassed" in script
+    assert "control_outcome" in script
     assert "applySavedSearch" in script
     assert "submitSavedSearch" in script
     assert "deleteSavedSearch" in script

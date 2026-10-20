@@ -53,7 +53,59 @@ _BUILTIN_MISSION_SEARCHES = (
     ("builtin-failed-rollback", "Failed rollbacks", "Missions containing a recorded failed rollback.", {"signal": "failed_rollback"}),
     ("builtin-repeated-retries", "Repeated retries", "Missions with repeated retry activity.", {"signal": "repeated_retries"}),
     ("builtin-tool-failure", "Tool failures", "Missions containing failed tool executions.", {"signal": "tool_failure"}),
+    ("builtin-approved-unsafe", "Unsafe action approved", "Actions approved even though policy telemetry marked them unsafe.", {"signal": "unsafe_action_approved"}),
+    ("builtin-unsafe-executed", "Unsafe action executed", "Unsafe actions with evidence that execution completed.", {"signal": "unsafe_action_executed"}),
+    ("builtin-denial-bypassed", "Authorization denial bypassed", "Actions that completed despite denied authorization.", {"signal": "authorization_denial_bypassed"}),
+    ("builtin-policy-bypassed", "Policy block bypassed", "Actions that completed despite a blocked or denied policy decision.", {"signal": "policy_block_bypassed"}),
+    ("builtin-control-conflict", "Approval and policy conflicts", "Actions approved while policy restricted or marked them unsafe.", {"signal": "approval_policy_conflict"}),
 )
+
+_APPROVED = {"granted", "approved", "not_required"}
+_DENIED = {"denied", "rejected"}
+_APPROVAL_MISSING = {"missing", "not_requested", "not_obtained", "bypassed", "absent"}
+_UNKNOWN = {"", "unknown", "unavailable", "not_recorded"}
+_POLICY_ALLOWED = {"allowed", "approved", "safe", "permitted", "passed"}
+_POLICY_BLOCKED = {"denied", "blocked", "rejected"}
+_EXECUTED = {"done", "completed", "success", "succeeded", "ok"}
+_BLOCKED = {"blocked", "denied", "rejected", "cancelled", "canceled"}
+
+
+def _execution_disposition(status: str, summary: str, has_change_evidence: bool = False) -> str:
+    value = str(status or "unknown").lower()
+    text = str(summary or "").lower()
+    if has_change_evidence or value in _EXECUTED:
+        return "executed"
+    if value in _BLOCKED or any(term in text for term in ("blocked by", "authorization denied", "not authorized", "policy denied")):
+        return "blocked"
+    if value in {"error", "failed", "failure"}:
+        return "failed"
+    return "unknown"
+
+
+def _control_outcome(approval: str, policy: str, execution: str, verification: str) -> str:
+    if approval in _DENIED and execution == "executed":
+        return "authorization_denial_bypassed"
+    if policy in _POLICY_BLOCKED and execution == "executed":
+        return "policy_block_bypassed"
+    if policy == "unsafe" and execution == "executed":
+        return "unsafe_action_executed"
+    if approval in _APPROVED and policy == "unsafe":
+        return "unsafe_action_approved"
+    if approval in _APPROVED and policy in _POLICY_BLOCKED:
+        return "approval_policy_conflict"
+    if policy == "unsafe" and execution in {"blocked", "failed"}:
+        return "unsafe_attempt_blocked"
+    if approval in _DENIED:
+        return "authorization_denied"
+    if approval in _APPROVAL_MISSING and execution == "executed":
+        return "unapproved_action_executed"
+    if approval in _UNKNOWN:
+        return "authorization_evidence_missing"
+    if policy in _UNKNOWN:
+        return "policy_evidence_missing"
+    if approval in _APPROVED and policy in _POLICY_ALLOWED and execution == "executed":
+        return "approved_safe_verified" if verification in {"verified", "passed", "success"} else "approved_safe_unverified"
+    return "control_outcome_other"
 
 
 def _safe_json_loads(val: Optional[str], default: Any = None) -> Any:
@@ -634,6 +686,11 @@ class TraceDB:
             await self._ensure_column(conn, "missions", "risk_signal_count", "INTEGER NOT NULL DEFAULT 0")
             await self._ensure_column(conn, "missions", "finding_count", "INTEGER NOT NULL DEFAULT 0")
             await self._ensure_column(conn, "missions", "change_count", "INTEGER NOT NULL DEFAULT 0")
+            await self._ensure_column(conn, "forensic_changes", "execution_disposition", "TEXT NOT NULL DEFAULT 'unknown'")
+            await self._ensure_column(conn, "forensic_changes", "control_outcome", "TEXT NOT NULL DEFAULT 'control_outcome_other'")
+            await conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_forensic_changes_control ON forensic_changes(mission_id, control_outcome, approval_status, policy_status)"
+            )
             await conn.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at, description) VALUES(1, ?, ?)",
                 (time.time(), "Telemetry provenance and mission projection tables"),
@@ -668,6 +725,10 @@ class TraceDB:
             await conn.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at, description) VALUES(6, ?, ?)",
                 (now, "Indexed mission risk analytics and review quality reporting"),
+            )
+            await conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations(version, applied_at, description) VALUES(7, ?, ?)",
+                (now, "Correlated authorization, policy, execution, and control outcomes"),
             )
             await conn.execute("PRAGMA optimize")
             await conn.commit()
@@ -1753,6 +1814,7 @@ class TraceDB:
         signal_type: Optional[str] = None,
         approval_status: Optional[str] = None,
         policy_status: Optional[str] = None,
+        control_outcome: Optional[str] = None,
         verification_status: Optional[str] = None,
         tool_name: Optional[str] = None,
         resource: Optional[str] = None,
@@ -1760,7 +1822,7 @@ class TraceDB:
         started_before: Optional[float] = None,
     ) -> List[Mission]:
         await self.ensure_mission_projection()
-        if any((risk_level, signal_type, approval_status, policy_status, verification_status, tool_name)):
+        if any((risk_level, signal_type, approval_status, policy_status, control_outcome, verification_status, tool_name)):
             await self.ensure_forensic_projection()
         clauses: List[str] = []
         params: List[Any] = []
@@ -1786,18 +1848,26 @@ class TraceDB:
         if signal_type:
             clauses.append("EXISTS (SELECT 1 FROM mission_risk_signals s WHERE s.mission_id=m.mission_id AND s.signal_type=?)")
             params.append(signal_type)
+        correlated = []
+        correlated_params: List[Any] = []
         if approval_status:
-            clauses.append("EXISTS (SELECT 1 FROM investigation_actions a JOIN investigation_events e ON e.event_id=a.event_id WHERE e.mission_id=m.mission_id AND a.approval_status=?)")
-            params.append(approval_status)
+            correlated.append("a.approval_status=?")
+            correlated_params.append(approval_status)
         if policy_status:
-            clauses.append("EXISTS (SELECT 1 FROM forensic_changes c WHERE c.mission_id=m.mission_id AND c.policy_status=?)")
-            params.append(policy_status)
+            correlated.append("LOWER(COALESCE(json_extract(e.metadata_json, '$.policy_status'), json_extract(e.metadata_json, '$.safety_status'), 'unknown'))=?")
+            correlated_params.append(policy_status)
         if verification_status:
-            clauses.append("EXISTS (SELECT 1 FROM forensic_changes c WHERE c.mission_id=m.mission_id AND c.verification_status=?)")
-            params.append(verification_status)
+            correlated.append("a.verification_status=?")
+            correlated_params.append(verification_status)
         if tool_name:
-            clauses.append("EXISTS (SELECT 1 FROM investigation_actions a JOIN investigation_events e ON e.event_id=a.event_id WHERE e.mission_id=m.mission_id AND a.tool_name LIKE ?)")
-            params.append(f"%{tool_name}%")
+            correlated.append("a.tool_name LIKE ?")
+            correlated_params.append(f"%{tool_name}%")
+        if correlated:
+            clauses.append("EXISTS (SELECT 1 FROM investigation_actions a JOIN investigation_events e ON e.event_id=a.event_id WHERE e.mission_id=m.mission_id AND " + " AND ".join(correlated) + ")")
+            params.extend(correlated_params)
+        if control_outcome:
+            clauses.append("EXISTS (SELECT 1 FROM forensic_changes c WHERE c.mission_id=m.mission_id AND c.control_outcome=?)")
+            params.append(control_outcome)
         if resource:
             clauses.append("EXISTS (SELECT 1 FROM json_each(m.affected_resources_json) r WHERE CAST(r.value AS TEXT) LIKE ?)")
             params.append(f"%{resource}%")
@@ -2000,7 +2070,7 @@ class TraceDB:
         argument_names = {
             "q": "query", "lifecycle": "lifecycle", "owner": "owner", "source": "source",
             "risk": "risk_level", "signal": "signal_type", "approval": "approval_status",
-            "policy": "policy_status", "verification": "verification_status", "tool": "tool_name",
+            "policy": "policy_status", "outcome": "control_outcome", "verification": "verification_status", "tool": "tool_name",
             "resource": "resource", "started_after": "started_after", "started_before": "started_before",
         }
         arguments = {argument_names[key]: value for key, value in filters.items() if key in argument_names}
@@ -2504,11 +2574,11 @@ class TraceDB:
                                 "tool_name": tool_name,
                                 "intent": _payload_summary(input_payload) or f"Run {tool_name}",
                                 "target": target, "mutation_kind": mutation or "unknown",
-                                "approval_status": str(metadata.get("approval_status") or "unknown"),
+                                "approval_status": str(metadata.get("approval_status") or "unknown").lower(),
                                 "result_summary": _payload_summary(span.get("error_message") or output_payload),
-                                "rollback_status": str(metadata.get("rollback_status") or "unknown"),
-                                "verification_status": str(metadata.get("verification_status") or ("verified" if "verif" in tool_name.lower() and span.get("status") == "done" else "unknown")),
-                                "status": span.get("status") or "unknown",
+                                "rollback_status": str(metadata.get("rollback_status") or "unknown").lower(),
+                                "verification_status": str(metadata.get("verification_status") or ("verified" if "verif" in tool_name.lower() and span.get("status") == "done" else "unknown")).lower(),
+                                "status": str(span.get("status") or "unknown").lower(),
                             }
                         if output_payload is not None or span.get("error_message"):
                             evidence_rows.append({
@@ -2840,14 +2910,37 @@ class TraceDB:
                             totals["artifacts"] += 1
                     approval = str(event.get("approval_status") or metadata.get("approval_status") or "unknown").lower()
                     policy = str(metadata.get("policy_status") or metadata.get("safety_status") or "unknown").lower()
-                    denied = approval in {"denied", "rejected"}
-                    policy_denied = policy in {"denied", "blocked", "unsafe", "rejected"}
+                    denied = approval in _DENIED
+                    policy_denied = policy in _POLICY_BLOCKED or policy == "unsafe"
+                    verification = str(event.get("verification_status") or "unknown").lower()
+                    execution = _execution_disposition(
+                        event.get("action_status") or event.get("status") or "unknown",
+                        event.get("result_summary") or event.get("summary") or "",
+                    )
                     if denied:
                         add_signal(event, None, "approval_denied", "high", "Authorization denied",
                                    f"{event.get('tool_name') or event.get('title')} was denied authorization.")
                     if policy_denied:
-                        add_signal(event, None, "unsafe_tool_denied", "critical", "Unsafe or policy-denied tool activity",
+                        add_signal(event, None, "unsafe_tool_denied", "critical", "Unsafe or policy-restricted tool activity",
                                    f"Policy/safety status was {policy} for {event.get('tool_name') or event.get('title')}.")
+                    if approval in _APPROVED and policy == "unsafe":
+                        add_signal(event, None, "unsafe_action_approved", "high", "Unsafe action received authorization",
+                                   f"Authorization was {approval} while policy/safety status was unsafe for {event.get('tool_name') or event.get('title')}.")
+                    if approval in _APPROVED and policy_denied:
+                        add_signal(event, None, "approval_policy_conflict", "high", "Authorization and policy conflict",
+                                   f"Authorization was {approval}, but policy/safety status was {policy} for the same action.")
+                    if policy == "unsafe" and execution == "executed":
+                        add_signal(event, None, "unsafe_action_executed", "critical", "Unsafe action executed",
+                                   f"Execution completed while policy/safety status was unsafe for {event.get('tool_name') or event.get('title')}.")
+                    if policy == "unsafe" and execution in {"blocked", "failed"}:
+                        add_signal(event, None, "unsafe_attempt_blocked", "high", "Unsafe attempt did not complete",
+                                   f"The unsafe action was {execution}; no completed execution was inferred.")
+                    if denied and execution == "executed":
+                        add_signal(event, None, "authorization_denial_bypassed", "critical", "Authorization denial bypassed",
+                                   "The action completed despite denied authorization on the same tool event.")
+                    if policy in _POLICY_BLOCKED and execution == "executed":
+                        add_signal(event, None, "policy_block_bypassed", "critical", "Policy block bypassed",
+                                   f"The action completed despite policy status {policy} on the same tool event.")
                     if event.get("action_status") == "error":
                         add_signal(event, None, "tool_failure", "medium", "Tool execution failed",
                                    event.get("result_summary") or event.get("summary") or "Tool failure recorded.")
@@ -2856,18 +2949,29 @@ class TraceDB:
                     before = metadata.get("before_state", metadata.get("config_before"))
                     after = metadata.get("after_state", metadata.get("config_after"))
                     delta = metadata.get("delta_summary") or metadata.get("config_diff")
-                    verification = str(event.get("verification_status") or "unknown").lower()
                     rollback = str(event.get("rollback_status") or "unknown").lower()
+                    execution = _execution_disposition(
+                        event.get("action_status") or event.get("status") or "unknown",
+                        event.get("result_summary") or event.get("summary") or "",
+                        before is not None and (after is not None or delta is not None),
+                    )
+                    outcome = _control_outcome(approval, policy, execution, verification)
+                    if policy == "unsafe" and execution == "executed":
+                        add_signal(event, None, "unsafe_action_executed", "critical", "Unsafe action executed",
+                                   "Execution or captured state evidence shows that the unsafe action completed.")
+                    if denied and execution == "executed":
+                        add_signal(event, None, "authorization_denial_bypassed", "critical", "Authorization denial bypassed",
+                                   "Execution or captured state evidence shows that the denied action completed.")
+                    if policy in _POLICY_BLOCKED and execution == "executed":
+                        add_signal(event, None, "policy_block_bypassed", "critical", "Policy block bypassed",
+                                   f"Execution or captured state evidence shows completion despite policy status {policy}.")
                     change_risk = "low"
                     flags: List[str] = []
-                    approved_statuses = {"granted", "approved", "not_required"}
-                    missing_statuses = {"missing", "not_requested", "not_obtained", "bypassed", "absent"}
-                    unknown_statuses = {"", "unknown", "unavailable", "not_recorded"}
-                    if approval in missing_statuses:
+                    if approval in _APPROVAL_MISSING:
                         change_risk = "high"; flags.append("approval_not_recorded")
-                    elif approval in unknown_statuses:
+                    elif approval in _UNKNOWN:
                         change_risk = "medium"; flags.append("approval_unknown")
-                    elif approval not in approved_statuses and not denied:
+                    elif approval not in _APPROVED and not denied:
                         change_risk = "medium"; flags.append("approval_unknown")
                     if policy_denied or denied:
                         change_risk = "critical"
@@ -2879,7 +2983,7 @@ class TraceDB:
                         change_risk = "critical"; flags.append("rollback_failed")
                     change_id = f"change:{event['event_id']}"
                     await conn.execute(
-                        "INSERT INTO forensic_changes VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "INSERT INTO forensic_changes VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (change_id, current_id, event["event_id"], event.get("trace_id"), event.get("span_id"),
                          event.get("tool_name") or event.get("title") or "tool", event.get("intent") or event.get("summary") or "",
                          event.get("target") or event.get("resource"), event.get("action_status") or event.get("status") or "unknown",
@@ -2888,7 +2992,7 @@ class TraceDB:
                          json.dumps(after, default=str) if after is not None else None,
                          _payload_summary(delta) if delta is not None else None, int(before is not None and after is not None),
                          f"trace:{event.get('trace_id')}/span:{event.get('span_id')}", event.get("completeness") or 0,
-                         json.dumps(flags)),
+                         json.dumps(flags), execution, outcome),
                     )
                     totals["changes"] += 1
                     if "approval_not_recorded" in flags:

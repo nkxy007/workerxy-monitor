@@ -60,7 +60,7 @@ def _get_eveng_host() -> str:
 
 _MISSION_SEARCH_STRING_FILTERS = {
     "q", "lifecycle", "owner", "source", "risk", "signal", "approval",
-    "policy", "verification", "tool", "resource",
+    "policy", "outcome", "verification", "tool", "resource",
 }
 _MISSION_SEARCH_TIME_FILTERS = {"started_after", "started_before"}
 
@@ -139,6 +139,7 @@ async def list_missions(
     signal: Optional[str] = Query(default=None),
     approval: Optional[str] = Query(default=None),
     policy: Optional[str] = Query(default=None),
+    outcome: Optional[str] = Query(default=None),
     verification: Optional[str] = Query(default=None),
     tool: Optional[str] = Query(default=None, max_length=120),
     resource: Optional[str] = Query(default=None, max_length=240),
@@ -160,6 +161,7 @@ async def list_missions(
         signal_type=signal,
         approval_status=approval,
         policy_status=policy,
+        control_outcome=outcome,
         verification_status=verification,
         tool_name=tool,
         resource=resource,

@@ -51,6 +51,8 @@ class ForensicChange(BaseModel):
     policy_status: str = "unknown"
     verification_status: str = "unknown"
     rollback_status: str = "unknown"
+    execution_disposition: str = "unknown"
+    control_outcome: str = "control_outcome_other"
     risk_level: str = "medium"
     before_state: Optional[Any] = None
     after_state: Optional[Any] = None

@@ -15,14 +15,17 @@ async def test_saved_search_migration_seeds_durable_builtins(tmp_path):
     await db.initialize()
 
     searches = await db.list_mission_saved_searches()
-    assert len(searches) == 9
+    assert len(searches) == 14
     assert all(item.builtin for item in searches)
     assert {item.filters.get("signal") for item in searches} >= {
         "unsafe_tool_denied", "approval_denied", "mutation_without_approval",
         "mutation_approval_unknown", "unverified_change", "failed_rollback",
+        "unsafe_action_approved", "unsafe_action_executed",
+        "authorization_denial_bypassed", "policy_block_bypassed",
+        "approval_policy_conflict",
     }
     with sqlite3.connect(path) as conn:
-        assert {row[0] for row in conn.execute("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5, 6}
+        assert {row[0] for row in conn.execute("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5, 6, 7}
         plan = " ".join(str(value) for row in conn.execute(
             "EXPLAIN QUERY PLAN SELECT * FROM mission_saved_searches ORDER BY builtin DESC, name"
         ) for value in row)

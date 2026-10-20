@@ -30,7 +30,7 @@ async def test_risk_rule_migration_uses_indexed_durable_review_tables(tmp_path):
     await db.initialize()
 
     with sqlite3.connect(path) as conn:
-        assert {row[0] for row in conn.execute("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5, 6}
+        assert {row[0] for row in conn.execute("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5, 6, 7}
         detection_plan = " ".join(str(value) for row in conn.execute(
             "EXPLAIN QUERY PLAN SELECT * FROM mission_risk_detections "
             "WHERE active=1 AND status='open' ORDER BY last_detected_at DESC"

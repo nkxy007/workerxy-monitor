@@ -47,6 +47,8 @@ async def test_forensics_projects_changes_evidence_and_explainable_risk(tmp_path
     assert result.changes[0].state_replay_available is True
     assert result.changes[0].before_state == {"admin": "down"}
     assert result.changes[0].approval_status == "not_requested"
+    assert result.changes[0].execution_disposition == "executed"
+    assert result.changes[0].control_outcome == "unapproved_action_executed"
     assert {signal.signal_type for signal in result.risk_signals} >= {
         "mutation_without_approval", "unverified_change", "approval_denied",
         "unsafe_tool_denied", "tool_failure", "repeated_retries",
@@ -55,7 +57,7 @@ async def test_forensics_projects_changes_evidence_and_explainable_risk(tmp_path
     assert any(finding.status == "supported" for finding in result.findings)
 
     with sqlite3.connect(db.db_path) as conn:
-        assert {row[0] for row in conn.execute("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5, 6}
+        assert {row[0] for row in conn.execute("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5, 6, 7}
         plan = " ".join(str(value) for row in conn.execute(
             "EXPLAIN QUERY PLAN SELECT * FROM mission_risk_signals WHERE mission_id='forensic-mission' AND severity='critical'"
         ) for value in row)
@@ -83,6 +85,10 @@ async def test_forensic_api_and_mission_risk_search(tmp_path):
             approvals = await client.get("/api/missions", params={"approval": "not_requested"})
             assert approvals.status_code == 200
             assert approvals.json()["items"][0]["risk_level"] == "critical"
+
+            outcomes = await client.get("/api/missions", params={"outcome": "unapproved_action_executed"})
+            assert outcomes.status_code == 200
+            assert [item["mission_id"] for item in outcomes.json()["items"]] == ["forensic-mission"]
     finally:
         routes.get_trace_db = original
 

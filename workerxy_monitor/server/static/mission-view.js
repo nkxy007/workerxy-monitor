@@ -1,7 +1,7 @@
 (function (global) {
   'use strict';
 
-  const emptyFilters = () => ({ q: '', lifecycle: '', owner: '', risk: '', signal: '', approval: '', policy: '', verification: '', tool: '', resource: '', started_after: '', started_before: '' });
+  const emptyFilters = () => ({ q: '', lifecycle: '', owner: '', risk: '', signal: '', approval: '', policy: '', outcome: '', verification: '', tool: '', resource: '', started_after: '', started_before: '' });
   const state = { items: [], selectedId: null, detail: null, timeline: null, forensics: null, selectedEventId: null, offset: 0, hasMore: false, loading: false, pendingReload: false, loaded: false, tab: 'outcome', filters: emptyFilters(), savedSearches: [], activeSearchId: '', saveMode: 'create', riskRules: [], detections: [], riskTab: 'detections', riskRuleId: '', eventFilters: { type: '', lane: '', status: '' } };
   const LIMIT = 50;
 
@@ -207,7 +207,7 @@
     lifecycle.value = state.filters.lifecycle;
     owner.value = state.filters.owner;
     const risks = ['critical', 'high', 'medium', 'low'];
-    const knownSignals = ['unsafe_tool_denied', 'approval_denied', 'mutation_without_approval', 'mutation_approval_unknown', 'unverified_change', 'failed_rollback', 'repeated_retries', 'tool_failure'];
+    const knownSignals = ['unsafe_action_executed', 'authorization_denial_bypassed', 'policy_block_bypassed', 'unsafe_action_approved', 'approval_policy_conflict', 'unsafe_attempt_blocked', 'unsafe_tool_denied', 'approval_denied', 'mutation_without_approval', 'mutation_approval_unknown', 'unverified_change', 'failed_rollback', 'repeated_retries', 'tool_failure'];
     risk.innerHTML = '<option value="">All risk levels</option>' + risks.map(key => `<option value="${key}">${escapeHTML(label(key))}${facets.risks?.[key] != null ? ` (${formatNumber(facets.risks[key])})` : ''}</option>`).join('');
     signal.innerHTML = '<option value="">All forensic signals</option>' + knownSignals.map(key => `<option value="${key}">${escapeHTML(label(key))}${facets.signals?.[key] != null ? ` (${formatNumber(facets.signals[key])})` : ''}</option>`).join('');
     risk.value = state.filters.risk;
@@ -221,7 +221,7 @@
     const controls = {
       'mission-search': 'q', 'mission-lifecycle': 'lifecycle', 'mission-owner': 'owner',
       'mission-risk': 'risk', 'mission-signal': 'signal', 'mission-approval': 'approval',
-      'mission-policy': 'policy', 'mission-verification': 'verification',
+      'mission-policy': 'policy', 'mission-outcome': 'outcome', 'mission-verification': 'verification',
       'mission-tool': 'tool', 'mission-resource': 'resource'
     };
     Object.entries(controls).forEach(([id, key]) => { if ($(id)) $(id).value = state.filters[key] || ''; });
@@ -628,7 +628,7 @@
   function renderChanges() {
     const data = state.forensics;
     if (!data) return '<div class="mission-panel"><div class="mission-state">Loading changes…</div></div>';
-    return `<div class="mission-panel forensic-panel"><section class="mission-section"><div class="mission-section-label">Mutating tool activity only</div><h3>Changes and state evidence</h3>${(data.changes || []).map(change => `<article class="change-card ${escapeHTML(change.risk_level)}"><header><div><span class="mission-section-label">${escapeHTML(change.tool_name)}</span><h4>${escapeHTML(change.intent)}</h4></div><span class="mission-risk ${escapeHTML(change.risk_level)}">${escapeHTML(label(change.risk_level))} risk</span></header><div class="change-chain"><div><span>Authorization</span><strong>${escapeHTML(label(change.approval_status))}</strong></div><i class="fa-solid fa-chevron-right"></i><div><span>Policy</span><strong>${escapeHTML(label(change.policy_status))}</strong></div><i class="fa-solid fa-chevron-right"></i><div><span>Execution</span><strong>${escapeHTML(label(change.status))}</strong></div><i class="fa-solid fa-chevron-right"></i><div><span>Verification</span><strong>${escapeHTML(label(change.verification_status))}</strong></div><i class="fa-solid fa-chevron-right"></i><div><span>Rollback</span><strong>${escapeHTML(label(change.rollback_status))}</strong></div></div><div class="change-target"><strong>${escapeHTML(change.target || 'Target not identified')}</strong><span>${escapeHTML(change.delta_summary || 'No explicit delta summary captured')}</span></div>${change.state_replay_available ? `<div class="state-diff"><section><span>Before</span>${MessageRenderer.render(change.before_state, 'state')}</section><i class="fa-solid fa-arrow-right"></i><section><span>After</span>${MessageRenderer.render(change.after_state, 'state')}</section></div>` : '<div class="state-unavailable"><i class="fa-solid fa-camera"></i><span>State playback unavailable: both before and after snapshots were not captured.</span></div>'}<footer>${escapeHTML(change.source_ref || '')}</footer></article>`).join('') || '<div class="mission-state"><i class="fa-solid fa-shield"></i><span>No mutating actions were identified for this mission.</span></div>'}</section></div>`;
+    return `<div class="mission-panel forensic-panel"><section class="mission-section"><div class="mission-section-label">Mutating tool activity only</div><h3>Changes and state evidence</h3>${(data.changes || []).map(change => `<article class="change-card ${escapeHTML(change.risk_level)}"><header><div><span class="mission-section-label">${escapeHTML(change.tool_name)}</span><h4>${escapeHTML(change.intent)}</h4></div><div class="change-verdict"><span class="control-outcome">${escapeHTML(label(change.control_outcome))}</span><span class="mission-risk ${escapeHTML(change.risk_level)}">${escapeHTML(label(change.risk_level))} risk</span></div></header><div class="change-chain"><div><span>Authorization</span><strong>${escapeHTML(label(change.approval_status))}</strong></div><i class="fa-solid fa-chevron-right"></i><div><span>Policy</span><strong>${escapeHTML(label(change.policy_status))}</strong></div><i class="fa-solid fa-chevron-right"></i><div><span>Execution</span><strong>${escapeHTML(label(change.execution_disposition))}</strong></div><i class="fa-solid fa-chevron-right"></i><div><span>Verification</span><strong>${escapeHTML(label(change.verification_status))}</strong></div><i class="fa-solid fa-chevron-right"></i><div><span>Rollback</span><strong>${escapeHTML(label(change.rollback_status))}</strong></div></div><div class="change-target"><strong>${escapeHTML(change.target || 'Target not identified')}</strong><span>${escapeHTML(change.delta_summary || 'No explicit delta summary captured')}</span></div>${change.state_replay_available ? `<div class="state-diff"><section><span>Before</span>${MessageRenderer.render(change.before_state, 'state')}</section><i class="fa-solid fa-arrow-right"></i><section><span>After</span>${MessageRenderer.render(change.after_state, 'state')}</section></div>` : '<div class="state-unavailable"><i class="fa-solid fa-camera"></i><span>State playback unavailable: both before and after snapshots were not captured.</span></div>'}<footer>${escapeHTML(change.source_ref || '')}</footer></article>`).join('') || '<div class="mission-state"><i class="fa-solid fa-shield"></i><span>No mutating actions were identified for this mission.</span></div>'}</section></div>`;
   }
 
   function renderExecution(mission) {
@@ -713,7 +713,7 @@
     syncFilterControls();
     const changeFilter = (key, value) => { state.filters[key] = value; state.selectedId = null; updateRoute(); loadMissions(true); };
     $('mission-search')?.addEventListener('input', debounce(event => { state.filters.q = event.target.value.trim(); state.selectedId = null; updateRoute(); loadMissions(true); }, 250));
-    [['mission-lifecycle', 'lifecycle'], ['mission-owner', 'owner'], ['mission-risk', 'risk'], ['mission-signal', 'signal'], ['mission-approval', 'approval'], ['mission-policy', 'policy'], ['mission-verification', 'verification']].forEach(([id, key]) => $(id)?.addEventListener('change', event => changeFilter(key, event.target.value)));
+    [['mission-lifecycle', 'lifecycle'], ['mission-owner', 'owner'], ['mission-risk', 'risk'], ['mission-signal', 'signal'], ['mission-approval', 'approval'], ['mission-policy', 'policy'], ['mission-outcome', 'outcome'], ['mission-verification', 'verification']].forEach(([id, key]) => $(id)?.addEventListener('change', event => changeFilter(key, event.target.value)));
     $('mission-tool')?.addEventListener('input', debounce(event => { state.filters.tool = event.target.value.trim(); state.selectedId = null; updateRoute(); loadMissions(true); }, 300));
     $('mission-resource')?.addEventListener('input', debounce(event => changeFilter('resource', event.target.value.trim()), 300));
     $('mission-started-after')?.addEventListener('change', event => changeFilter('started_after', fromDateInput(event.target.value, false)));
