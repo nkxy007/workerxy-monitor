@@ -64,6 +64,66 @@ async def health_check():
     return {"status": "ok", "service": "workerxy-monitor"}
 
 
+@router.get("/telemetry/health")
+async def telemetry_health(stale_after_seconds: int = Query(default=3600, ge=60, le=604800)):
+    """Report data completeness, stale records, provenance, and ingest-source health."""
+    db = get_trace_db()
+    await db.initialize()
+    return await db.telemetry_health(stale_after_seconds=stale_after_seconds)
+
+
+@router.get("/missions")
+async def list_missions(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    lifecycle: Optional[str] = Query(default=None),
+    owner: Optional[str] = Query(default=None),
+    source: Optional[str] = Query(default=None),
+    q: Optional[str] = Query(default=None, max_length=240),
+):
+    """List attention-sorted mission projections without changing trace APIs."""
+    db = get_trace_db()
+    await db.initialize()
+    page = await db.list_missions(
+        limit=limit + 1,
+        offset=offset,
+        lifecycle=lifecycle,
+        owner=owner,
+        source=source,
+        query=q,
+    )
+    has_more = len(page) > limit
+    items = page[:limit]
+    return {
+        "items": [item.model_dump(mode="json", exclude={"runs", "traces"}) for item in items],
+        "limit": limit,
+        "offset": offset,
+        "next_offset": offset + limit if has_more else None,
+        "has_more": has_more,
+        "facets": await db.mission_facets(),
+    }
+
+
+@router.get("/missions/{mission_id}")
+async def get_mission(mission_id: str):
+    """Return one mission with ordered runs and trace references."""
+    db = get_trace_db()
+    await db.initialize()
+    mission = await db.get_mission(mission_id)
+    if mission is None:
+        raise HTTPException(status_code=404, detail=f"Mission '{mission_id}' not found.")
+    return mission.model_dump(mode="json")
+
+
+@router.post("/missions/refresh")
+async def refresh_missions():
+    """Rebuild derived mission/run projections; source telemetry is untouched."""
+    db = get_trace_db()
+    await db.initialize()
+    projection = await db.refresh_mission_projection()
+    return {"status": "completed", **projection}
+
+
 @router.get("/traces", response_model=List[Trace])
 async def list_traces(
     limit: int = Query(default=100, ge=1, le=500),

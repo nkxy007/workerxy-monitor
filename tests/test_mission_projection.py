@@ -1,0 +1,143 @@
+import sqlite3
+import time
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+from workerxy_monitor.db.database import TraceDB
+from workerxy_monitor.models.schema import Span, SpanKind, SpanStatus, Trace
+from workerxy_monitor.server.app import create_app
+
+
+@pytest.mark.asyncio
+async def test_additive_migration_preserves_legacy_trace(tmp_path):
+    db_path = tmp_path / "legacy.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            """CREATE TABLE traces (
+                trace_id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
+                task_input TEXT, task_output TEXT, source TEXT, status TEXT NOT NULL,
+                start_time REAL NOT NULL, end_time REAL, duration_seconds REAL,
+                total_spans INTEGER DEFAULT 0, total_tokens INTEGER DEFAULT 0,
+                total_cost_usd REAL DEFAULT 0.0, error_count INTEGER DEFAULT 0
+            )"""
+        )
+        conn.execute(
+            "INSERT INTO traces VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("legacy-1", "mission-1", "Diagnose edge", "Done", "deep_agent", "done",
+             100.0, 110.0, 10.0, 0, 0, 0.0, 0),
+        )
+
+    db = TraceDB(db_path)
+    await db.initialize()
+    trace = await db.get_trace("legacy-1")
+
+    assert trace is not None
+    assert trace.task_input == "Diagnose edge"
+    assert trace.data_origin.value == "native"
+    with sqlite3.connect(db_path) as conn:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(traces)")}
+    assert {"run_id", "owner", "data_origin", "completeness", "quality_flags_json", "source_ref"} <= columns
+
+
+@pytest.mark.asyncio
+async def test_quality_flags_and_health_are_non_destructive(tmp_path):
+    db = TraceDB(tmp_path / "quality.db")
+    await db.initialize()
+    stale_start = time.time() - 7200
+    await db.save_trace(Trace(
+        trace_id="stale-1", session_id="mission-stale", task_input="Investigate",
+        status=SpanStatus.RUNNING, start_time=stale_start,
+        total_tokens=500, total_cost_usd=0.0,
+    ))
+    with sqlite3.connect(db.db_path) as conn:
+        conn.execute(
+            """INSERT INTO spans(span_id, trace_id, name, kind, status, start_time)
+               VALUES ('orphan-1', 'missing-trace', 'lost tool', 'tool', 'done', ?)""",
+            (stale_start,),
+        )
+
+    health = await db.telemetry_health(stale_after_seconds=3600)
+    trace = await db.get_trace("stale-1")
+
+    assert trace is not None
+    assert trace.status == SpanStatus.RUNNING
+    assert {"stale_running", "no_spans", "tokens_without_cost"} <= set(trace.quality_flags)
+    assert trace.completeness < 1.0
+    assert health["access_mode"] == "local_offline"
+    assert health["security"]["authorization_enforced"] is False
+    assert health["summary"]["stale_running"] == 1
+    assert health["summary"]["orphan_spans"] == 1
+    assert health["anomalies"]["orphan_span"] == 1
+
+
+@pytest.mark.asyncio
+async def test_mission_projection_groups_runs_and_exposes_detail(tmp_path):
+    db = TraceDB(tmp_path / "missions.db")
+    await db.initialize()
+    await db.save_trace(Trace(
+        trace_id="trace-1", session_id="mission-42", run_id="run-1",
+        owner="alice", task_input="Diagnose branch DNS", source="deep_agent",
+        status=SpanStatus.DONE, start_time=100.0, end_time=110.0,
+    ))
+    await db.save_span(Span(
+        span_id="span-1", trace_id="trace-1", name="dns_agent",
+        agent_name="dns_agent", kind=SpanKind.AGENT, status=SpanStatus.DONE,
+        start_time=100.0, end_time=105.0,
+    ))
+    await db.save_trace(Trace(
+        trace_id="trace-2", session_id="mission-42", run_id="run-2",
+        owner="alice", task_input="Verify DNS recovery", task_output="DNS is healthy",
+        source="deep_agent",
+        status=SpanStatus.DONE, start_time=120.0, end_time=130.0,
+    ))
+    await db.save_span(Span(
+        span_id="span-2", trace_id="trace-2", name="verify_dns_health_check",
+        agent_name="dns_agent", kind=SpanKind.TOOL, status=SpanStatus.DONE,
+        start_time=120.0, end_time=129.0,
+        metadata={"device": "branch-dns-1", "severity": "high"},
+    ))
+
+    projected = await db.refresh_mission_projection()
+    mission = await db.get_mission("mission-42")
+
+    assert projected == {"missions": 1, "runs": 2}
+    assert mission is not None
+    assert mission.lifecycle == "completed"
+    assert mission.owner == "alice"
+    assert mission.run_count == 2
+    assert [run.run_id for run in mission.runs] == ["run-1", "run-2"]
+    assert len(mission.traces) == 2
+    assert mission.traces[-1]["task_output"] == "DNS is healthy"
+    assert mission.affected_resources == ["branch-dns-1"]
+    assert mission.verification_status == "verified"
+
+
+@pytest.mark.asyncio
+async def test_mission_and_health_api_contracts(tmp_path):
+    db = TraceDB(tmp_path / "mission-api.db")
+    await db.initialize()
+    await db.save_trace(Trace(
+        trace_id="api-trace", session_id="api-mission", task_input="Check WAN",
+        source="deep_agent", status=SpanStatus.DONE, start_time=100.0, end_time=105.0,
+    ))
+
+    from workerxy_monitor.server import routes
+    original = routes.get_trace_db
+    routes.get_trace_db = lambda path=None: db
+    try:
+        async with AsyncClient(transport=ASGITransport(app=create_app()), base_url="http://test") as client:
+            page = await client.get("/api/missions")
+            assert page.status_code == 200
+            assert page.json()["items"][0]["mission_id"] == "api-mission"
+            assert "facets" in page.json()
+
+            detail = await client.get("/api/missions/api-mission")
+            assert detail.status_code == 200
+            assert detail.json()["runs"][0]["trace_id"] == "api-trace"
+
+            health = await client.get("/api/telemetry/health")
+            assert health.status_code == 200
+            assert health.json()["access_mode"] == "local_offline"
+    finally:
+        routes.get_trace_db = original

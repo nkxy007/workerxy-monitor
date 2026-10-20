@@ -137,6 +137,13 @@ async def test_ingest_workerxy_traces_db_with_session_tokens(tmp_path):
     assert summary["total_tokens"] == 3500
     assert pytest.approx(summary["estimated_cost_usd"], rel=1e-3) == 0.0025
 
+    # A repeated import is a no-op and must not double aggregate usage.
+    second_count = await ingestor.ingest_workerxy_traces_db()
+    assert second_count == 0
+    repeated_summary = await monitor_db.get_session_token_summary("sess-101")
+    assert repeated_summary["total_tokens"] == 3500
+    assert pytest.approx(repeated_summary["estimated_cost_usd"], rel=1e-3) == 0.0025
+
 
 @pytest.mark.asyncio
 async def test_session_cost_api_endpoints(tmp_path):

@@ -10,6 +10,7 @@ Reads and normalizes real task execution traces from existing WorkerXY data stor
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import logging
 from pathlib import Path
@@ -57,6 +58,61 @@ class HistoricalDataIngestor:
                 matches.extend(d.glob(pattern))
         return matches
 
+    @staticmethod
+    def _source_key(source_type: str, path: Path) -> str:
+        return f"{source_type}:{path.expanduser().resolve()}"
+
+    @staticmethod
+    def _content_hash(value: Any) -> str:
+        encoded = json.dumps(value, sort_keys=True, default=str, separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    async def _record_changed(
+        self,
+        source_key: str,
+        record_kind: str,
+        record_id: str,
+        value: Any,
+    ) -> tuple[bool, str]:
+        digest = self._content_hash(value)
+        return (
+            await self.trace_db.lineage_changed(source_key, record_kind, record_id, digest),
+            digest,
+        )
+
+    async def _record_lineage(
+        self,
+        source_key: str,
+        record_kind: str,
+        record_id: str,
+        digest: str,
+        target_id: Optional[str] = None,
+    ) -> None:
+        await self.trace_db.record_lineage(
+            source_key, record_kind, record_id, digest, target_id=target_id
+        )
+
+    async def _source_status(
+        self,
+        source_key: str,
+        source_type: str,
+        path: Path,
+        status: str,
+        *,
+        seen: int = 0,
+        upserted: int = 0,
+        error: Optional[str] = None,
+    ) -> None:
+        await self.trace_db.update_ingest_source(
+            source_key,
+            source_type,
+            str(path),
+            status=status,
+            records_seen=seen,
+            records_upserted=upserted,
+            error=error,
+        )
+
     async def ingest_all(self) -> Dict[str, int]:
         """Run all data extractors and return counts of ingested records."""
         await self.trace_db.initialize()
@@ -68,6 +124,10 @@ class HistoricalDataIngestor:
             "session_files": await self.ingest_session_files(),
             "tool_csv_rows": await self.ingest_tool_calls_csv(),
         }
+        quality = await self.trace_db.refresh_trace_quality()
+        projection = await self.trace_db.refresh_mission_projection()
+        results["quality_flagged"] = quality["flagged"]
+        results["missions_projected"] = projection["missions"]
         logger.info(f"Ingestion complete: {results}")
         return results
 
@@ -82,6 +142,11 @@ class HistoricalDataIngestor:
 
         ingested_count = 0
         for ext_file in external_files:
+            source_type = "workerxy_traces"
+            source_key = self._source_key(source_type, ext_file)
+            seen = 0
+            file_upserts = 0
+            await self._source_status(source_key, source_type, ext_file, "running")
             try:
                 async with aiosqlite.connect(ext_file) as conn:
                     conn.row_factory = aiosqlite.Row
@@ -89,13 +154,21 @@ class HistoricalDataIngestor:
                         t_rows = await cursor.fetchall()
                         for t_row in t_rows:
                             td = dict(t_row)
+                            seen += 1
                             trace_id = td["trace_id"]
+                            changed, digest = await self._record_changed(
+                                source_key, "trace", trace_id, td
+                            )
+                            if not changed:
+                                continue
                             status_val = td.get("status", "done")
                             status = SpanStatus(status_val) if status_val in SpanStatus._value2member_map_ else SpanStatus.DONE
 
                             trace = Trace(
                                 trace_id=trace_id,
                                 session_id=td.get("session_id") or trace_id,
+                                run_id=td.get("run_id"),
+                                owner=td.get("owner"),
                                 task_input=td.get("task_input") or "",
                                 task_output=td.get("task_output"),
                                 source=td.get("source") or "workerxy_traces",
@@ -107,14 +180,25 @@ class HistoricalDataIngestor:
                                 total_tokens=td.get("total_tokens", 0),
                                 total_cost_usd=td.get("total_cost_usd", 0.0),
                                 error_count=td.get("error_count", 0),
+                                data_origin="imported",
+                                source_ref=f"{source_key}#trace:{trace_id}",
                             )
                             await self.trace_db.save_trace(trace)
+                            await self._record_lineage(
+                                source_key, "trace", trace_id, digest, trace_id
+                            )
                             ingested_count += 1
+                            file_upserts += 1
 
                     async with conn.execute("SELECT * FROM spans") as cursor:
                         s_rows = await cursor.fetchall()
                         for s_row in s_rows:
                             sd = dict(s_row)
+                            changed, digest = await self._record_changed(
+                                source_key, "span", str(sd["span_id"]), sd
+                            )
+                            if not changed:
+                                continue
                             raw_kind = sd.get("kind", "agent")
                             kind = SpanKind(raw_kind) if raw_kind in SpanKind._value2member_map_ else SpanKind.AGENT
 
@@ -165,6 +249,9 @@ class HistoricalDataIngestor:
                                 metadata=metadata,
                             )
                             await self.trace_db.save_span(span)
+                            await self._record_lineage(
+                                source_key, "span", str(sd["span_id"]), digest, str(sd["span_id"])
+                            )
 
                     # Ingest session_token_usage table if available
                     try:
@@ -172,19 +259,27 @@ class HistoricalDataIngestor:
                             stu_rows = await cursor.fetchall()
                             for stu in stu_rows:
                                 s_dict = dict(stu)
-                                await self.trace_db.record_session_tokens(
+                                await self.trace_db.set_session_tokens(
                                     session_id=s_dict["session_id"],
                                     model=s_dict["model"],
                                     agent_name=s_dict.get("agent_name", "main_agent"),
                                     prompt_tokens=s_dict.get("prompt_tokens", 0),
                                     completion_tokens=s_dict.get("completion_tokens", 0),
                                     cost_usd=s_dict.get("cost_usd", 0.0),
+                                    calls_count=s_dict.get("calls_count", 1),
                                     timestamp=s_dict.get("last_updated"),
                                 )
                     except Exception:
                         pass
+                await self._source_status(
+                    source_key, source_type, ext_file, "ok", seen=seen, upserted=file_upserts
+                )
             except Exception as e:
                 logger.warning(f"Error reading external trace DB {ext_file}: {e}")
+                await self._source_status(
+                    source_key, source_type, ext_file, "error", seen=seen,
+                    upserted=file_upserts, error=str(e),
+                )
 
         return ingested_count
 
@@ -197,6 +292,10 @@ class HistoricalDataIngestor:
 
             return 0
 
+        source_type = "accuracy_db"
+        source_key = self._source_key(source_type, db_path)
+        seen = 0
+        await self._source_status(source_key, source_type, db_path, "running")
         ingested_count = 0
         async with aiosqlite.connect(db_path) as conn:
             conn.row_factory = aiosqlite.Row
@@ -204,7 +303,13 @@ class HistoricalDataIngestor:
                 tasks = await cursor.fetchall()
                 for task_row in tasks:
                     t_dict = dict(task_row)
+                    seen += 1
                     task_id = t_dict["task_id"]
+                    changed, digest = await self._record_changed(
+                        source_key, "accuracy_task", task_id, t_dict
+                    )
+                    if not changed:
+                        continue
                     session_id = t_dict.get("session_id") or task_id
                     
                     # Parse timestamp or default to now
@@ -229,6 +334,8 @@ class HistoricalDataIngestor:
                         status=status,
                         start_time=start_time,
                         end_time=start_time,
+                        data_origin="imported",
+                        source_ref=f"{source_key}#task:{task_id}",
                     )
                     
                     # Create root agent span
@@ -317,6 +424,9 @@ class HistoricalDataIngestor:
                     await self.trace_db.save_trace(trace)
                     for s in trace.spans:
                         await self.trace_db.save_span(s)
+                    await self._record_lineage(
+                        source_key, "accuracy_task", task_id, digest, task_id
+                    )
                     ingested_count += 1
 
             # Ingest reviews as EvaluationScores
@@ -325,6 +435,12 @@ class HistoricalDataIngestor:
                     reviews = await r_cursor.fetchall()
                     for r_row in reviews:
                         r_dict = dict(r_row)
+                        review_id = str(r_dict["review_id"])
+                        changed, digest = await self._record_changed(
+                            source_key, "accuracy_review", review_id, r_dict
+                        )
+                        if not changed:
+                            continue
                         res = r_dict.get("review_result", "UNKNOWN")
                         score_val = 1.0 if res == "CORRECT" else (0.5 if res == "PARTIALLY_CORRECT" else 0.0)
                         
@@ -348,9 +464,15 @@ class HistoricalDataIngestor:
                             metadata={"efficiency_result": r_dict.get("efficiency_result")},
                         )
                         await self.trace_db.save_evaluation(eval_score)
+                        await self._record_lineage(
+                            source_key, "accuracy_review", review_id, digest, r_dict["task_id"]
+                        )
             except Exception as e:
                 logger.debug(f"No reviews table or error reading reviews: {e}")
 
+        await self._source_status(
+            source_key, source_type, db_path, "ok", seen=seen, upserted=ingested_count
+        )
         return ingested_count
 
     async def ingest_efficiency_db(self) -> int:
@@ -359,6 +481,10 @@ class HistoricalDataIngestor:
         if not db_path:
             return 0
 
+        source_type = "efficiency_db"
+        source_key = self._source_key(source_type, db_path)
+        seen = 0
+        await self._source_status(source_key, source_type, db_path, "running")
         ingested_count = 0
         async with aiosqlite.connect(db_path) as conn:
             conn.row_factory = aiosqlite.Row
@@ -367,7 +493,14 @@ class HistoricalDataIngestor:
                     events = await cursor.fetchall()
                     for ev in events:
                         e_dict = dict(ev)
+                        seen += 1
                         task_id = e_dict["task_id"]
+                        record_id = str(e_dict.get("event_id") or task_id)
+                        changed, digest = await self._record_changed(
+                            source_key, "efficiency_event", record_id, e_dict
+                        )
+                        if not changed:
+                            continue
                         
                         # Fetch or create trace
                         existing_trace = await self.trace_db.get_trace(task_id)
@@ -391,6 +524,8 @@ class HistoricalDataIngestor:
                                 start_time=start_time,
                                 end_time=start_time + duration,
                                 duration_seconds=duration,
+                                data_origin="imported",
+                                source_ref=f"{source_key}#event:{record_id}",
                             )
                             # Link session tokens if available
                             session_summary = await self.trace_db.get_session_token_summary(existing_trace.session_id)
@@ -400,10 +535,21 @@ class HistoricalDataIngestor:
                         else:
                             existing_trace.duration_seconds = e_dict.get("duration_seconds", existing_trace.duration_seconds)
                         await self.trace_db.save_trace(existing_trace)
+                        await self._record_lineage(
+                            source_key, "efficiency_event", record_id, digest, task_id
+                        )
                         ingested_count += 1
             except Exception as e:
                 logger.warning(f"Error ingesting efficiency_db: {e}")
+                await self._source_status(
+                    source_key, source_type, db_path, "error", seen=seen,
+                    upserted=ingested_count, error=str(e),
+                )
+                return ingested_count
 
+        await self._source_status(
+            source_key, source_type, db_path, "ok", seen=seen, upserted=ingested_count
+        )
         return ingested_count
 
     async def ingest_router_db(self) -> int:
@@ -412,6 +558,10 @@ class HistoricalDataIngestor:
         if not db_path:
             return 0
 
+        source_type = "router_history"
+        source_key = self._source_key(source_type, db_path)
+        seen = 0
+        await self._source_status(source_key, source_type, db_path, "running")
         ingested_count = 0
         async with aiosqlite.connect(db_path) as conn:
             conn.row_factory = aiosqlite.Row
@@ -420,7 +570,13 @@ class HistoricalDataIngestor:
                     rows = await cursor.fetchall()
                     for row in rows:
                         r_dict = dict(row)
+                        seen += 1
                         req_id = r_dict["request_id"]
+                        changed, digest = await self._record_changed(
+                            source_key, "routing_decision", str(req_id), r_dict
+                        )
+                        if not changed:
+                            continue
                         
                         start_time = 0.0
                         try:
@@ -440,6 +596,8 @@ class HistoricalDataIngestor:
                             start_time=start_time,
                             end_time=start_time,
                             total_cost_usd=r_dict.get("cost_usd", 0.0),
+                            data_origin="imported",
+                            source_ref=f"{source_key}#request:{req_id}",
                         )
                         
                         span = Span(
@@ -463,10 +621,21 @@ class HistoricalDataIngestor:
                         trace.spans.append(span)
                         await self.trace_db.save_trace(trace)
                         await self.trace_db.save_span(span)
+                        await self._record_lineage(
+                            source_key, "routing_decision", str(req_id), digest, str(req_id)
+                        )
                         ingested_count += 1
             except Exception as e:
                 logger.debug(f"Error ingesting router_history.db: {e}")
+                await self._source_status(
+                    source_key, source_type, db_path, "error", seen=seen,
+                    upserted=ingested_count, error=str(e),
+                )
+                return ingested_count
 
+        await self._source_status(
+            source_key, source_type, db_path, "ok", seen=seen, upserted=ingested_count
+        )
         return ingested_count
 
     async def ingest_session_files(self) -> int:
@@ -477,10 +646,20 @@ class HistoricalDataIngestor:
 
         ingested_count = 0
         for sess_file in session_files:
+            source_type = "session_file"
+            source_key = self._source_key(source_type, sess_file)
+            await self._source_status(source_key, source_type, sess_file, "running")
             if sess_file.name == "metadata.json":
                 try:
                     with open(sess_file, "r", encoding="utf-8") as f:
                         meta = json.load(f)
+                    record_id = str(meta.get("session_id") or sess_file.parent.name) if isinstance(meta, dict) else sess_file.parent.name
+                    changed, digest = await self._record_changed(
+                        source_key, "session_metadata", record_id, meta
+                    )
+                    if not changed:
+                        await self._source_status(source_key, source_type, sess_file, "ok", seen=1)
+                        continue
                     if isinstance(meta, dict) and "session_id" in meta:
                         session_id = meta["session_id"]
                         token_usage = meta.get("token_usage", {})
@@ -491,13 +670,14 @@ class HistoricalDataIngestor:
                             if isinstance(by_agent, dict):
                                 for agent_name, agent_data in by_agent.items():
                                     if isinstance(agent_data, dict):
-                                        await self.trace_db.record_session_tokens(
+                                        await self.trace_db.set_session_tokens(
                                             session_id=session_id,
                                             model=agent_data.get("model", "unknown-model"),
                                             agent_name=agent_name,
                                             prompt_tokens=agent_data.get("prompt_tokens", 0),
                                             completion_tokens=agent_data.get("completion_tokens", 0),
                                             cost_usd=agent_data.get("cost_usd", 0.0),
+                                            calls_count=agent_data.get("calls_count", 1),
                                         )
                             trace_id = f"sess_{session_id}"
                             existing = await self.trace_db.get_trace(trace_id)
@@ -505,17 +685,36 @@ class HistoricalDataIngestor:
                                 existing.total_tokens = tot_tokens
                                 existing.total_cost_usd = cost_usd
                                 await self.trace_db.save_trace(existing)
+                    await self._record_lineage(
+                        source_key, "session_metadata", record_id, digest, f"sess_{record_id}"
+                    )
+                    await self._source_status(
+                        source_key, source_type, sess_file, "ok", seen=1, upserted=1
+                    )
                 except Exception as e:
                     logger.debug(f"Failed to parse metadata file {sess_file}: {e}")
+                    await self._source_status(
+                        source_key, source_type, sess_file, "error", seen=1, error=str(e)
+                    )
                 continue
 
             try:
                 with open(sess_file, "r", encoding="utf-8") as f:
                     messages = json.load(f)
                     if not isinstance(messages, list):
+                        await self._source_status(
+                            source_key, source_type, sess_file, "error", seen=1,
+                            error="Session payload is not a message list",
+                        )
                         continue
 
                 session_id = sess_file.stem
+                changed, digest = await self._record_changed(
+                    source_key, "session_messages", session_id, messages
+                )
+                if not changed:
+                    await self._source_status(source_key, source_type, sess_file, "ok", seen=1)
+                    continue
                 first_input = ""
                 last_output = ""
                 for msg in messages:
@@ -557,11 +756,22 @@ class HistoricalDataIngestor:
                     duration_seconds=max(0.0, stat.st_mtime - stat.st_ctime),
                     total_tokens=tot_tokens,
                     total_cost_usd=tot_cost,
+                    data_origin="imported",
+                    source_ref=f"{source_key}#session:{session_id}",
                 )
                 await self.trace_db.save_trace(trace)
+                await self._record_lineage(
+                    source_key, "session_messages", session_id, digest, trace_id
+                )
+                await self._source_status(
+                    source_key, source_type, sess_file, "ok", seen=1, upserted=1
+                )
                 ingested_count += 1
             except Exception as e:
                 logger.debug(f"Failed to parse session file {sess_file}: {e}")
+                await self._source_status(
+                    source_key, source_type, sess_file, "error", seen=1, error=str(e)
+                )
 
         return ingested_count
 
@@ -573,11 +783,22 @@ class HistoricalDataIngestor:
 
             return 0
 
+        source_type = "tool_csv"
+        source_key = self._source_key(source_type, csv_path)
+        seen = 0
+        await self._source_status(source_key, source_type, csv_path, "running")
         ingested_count = 0
         try:
             with open(csv_path, "r", encoding="utf-8") as f:
                 reader = csv.DictReader(f)
                 for idx, row in enumerate(reader):
+                    seen += 1
+                    record_id = str(idx)
+                    changed, digest = await self._record_changed(
+                        source_key, "tool_call", record_id, row
+                    )
+                    if not changed:
+                        continue
                     tool_name = row.get("tool_name", "unknown_tool")
                     args = row.get("arguments", "")
                     intention = row.get("intention", "")
@@ -615,12 +836,27 @@ class HistoricalDataIngestor:
                             status=SpanStatus.DONE,
                             start_time=t_val,
                             end_time=t_val + 0.05,
+                            data_origin="imported",
+                            source_ref=f"{source_key}#row:{record_id}",
                         )
-                    existing_trace.spans.append(span)
+                    existing_trace.spans = [
+                        item for item in existing_trace.spans if item.span_id != span.span_id
+                    ] + [span]
                     await self.trace_db.save_trace(existing_trace)
                     await self.trace_db.save_span(span)
+                    await self._record_lineage(
+                        source_key, "tool_call", record_id, digest, trace_id
+                    )
                     ingested_count += 1
         except Exception as e:
             logger.warning(f"Error parsing tool_calls_logger.csv: {e}")
+            await self._source_status(
+                source_key, source_type, csv_path, "error", seen=seen,
+                upserted=ingested_count, error=str(e),
+            )
+            return ingested_count
 
+        await self._source_status(
+            source_key, source_type, csv_path, "ok", seen=seen, upserted=ingested_count
+        )
         return ingested_count

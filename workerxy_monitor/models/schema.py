@@ -29,6 +29,14 @@ class SpanStatus(str, enum.Enum):
     CANCELLED = "cancelled"
 
 
+class DataOrigin(str, enum.Enum):
+    """How a monitor record was produced."""
+
+    NATIVE = "native"
+    IMPORTED = "imported"
+    DERIVED = "derived"
+
+
 from pydantic import BaseModel, Field, model_validator
 
 
@@ -94,6 +102,8 @@ class Trace(BaseModel):
     """Represents a complete execution trajectory for a task."""
     trace_id: str
     session_id: str
+    run_id: Optional[str] = None
+    owner: Optional[str] = None
     task_input: str = ""
     task_output: Optional[str] = None
     source: str = "workerxy"  # "workerxy", "harness", "historical_import"
@@ -107,6 +117,10 @@ class Trace(BaseModel):
     total_tokens: int = 0
     total_cost_usd: float = 0.0
     error_count: int = 0
+    data_origin: DataOrigin = DataOrigin.NATIVE
+    completeness: float = Field(default=1.0, ge=0.0, le=1.0)
+    quality_flags: List[str] = Field(default_factory=list)
+    source_ref: Optional[str] = None
     spans: List[Span] = Field(default_factory=list)
     evaluations: List[EvaluationScore] = Field(default_factory=list)
     token_breakdown: Optional[Dict[str, Any]] = None
