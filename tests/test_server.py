@@ -1,11 +1,12 @@
 """
 Unit tests for FastAPI server and static SPA routes.
 """
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from workerxy_monitor.server.app import create_app
 
-def test_server_routes():
+def test_server_routes(monkeypatch):
     app = create_app()
     client = TestClient(app)
 
@@ -75,7 +76,17 @@ def test_server_routes():
     assert res_eveng_post.json()["status"] == "saved"
     assert res_eveng_post.json()["eveng_host"] == "http://192.168.1.100:8001"
 
-    # Test EVE-NG connection test endpoint with live endpoint and trailing slash
+    # Test EVE-NG connection handling without depending on a live lab host.
+    async def eveng_status(_client, url):
+        assert url == "http://192.168.81.136:8202/api/studio/status"
+        return httpx.Response(
+            200,
+            json={"version": "test", "mock_mode": True, "online": True},
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", eveng_status)
+
+    # Test EVE-NG connection endpoint and trailing-slash normalization.
     res_test = client.post("/api/settings/eveng-test", json={"eveng_host": "http://192.168.81.136:8202/"})
     assert res_test.status_code == 200
     test_json = res_test.json()

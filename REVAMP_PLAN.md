@@ -2,7 +2,7 @@
 
 ## Implementation status
 
-Last updated: 2026-10-21
+Last updated: 2026-10-23
 
 | Phase | Status | Delivered |
 | --- | --- | --- |
@@ -123,6 +123,8 @@ Phase 6.3 verification covers migration v6 and query-plan index use, time-window
 - Changes display the derived outcome and execution disposition next to the original authorization, policy, verification, rollback, and source evidence.
 
 Phase 6.4 verification covers the representative control matrix, contradictory denial/state evidence, action-correlated search semantics, compound signals, migration v7, indexed outcome lookup, saved presets, HTTP filters, and UI contracts. The full suite passes with `74 passed`.
+
+Post-delivery hardening avoids rebuilding completed mission projections solely because their cache age expired, keeps approval/policy/verification/tool filters on authoritative span telemetry without requiring a forensic rebuild, and makes the advanced-filter and native date controls fit cleanly at desktop and mobile widths. The full suite passes with `76 passed`; browser acceptance at 1600×1000 and 390×844 completed without document overflow.
 
 Phase 6.1 verification covers migration and index use, preset seeding, durable CRUD, built-in protection, filter validation, resource/date filtering, URL preservation, and browser create/update/delete flows. The full suite passes with `67 passed`. A disposable copy of current telemetry migrated with database integrity intact; all nine presets and a custom saved investigation persisted after reopening the database. Desktop and 390×844 mobile browser checks completed without API failures, script errors, or document-level overflow.
 

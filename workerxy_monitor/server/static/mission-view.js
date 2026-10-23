@@ -718,6 +718,13 @@
     $('mission-resource')?.addEventListener('input', debounce(event => changeFilter('resource', event.target.value.trim()), 300));
     $('mission-started-after')?.addEventListener('change', event => changeFilter('started_after', fromDateInput(event.target.value, false)));
     $('mission-started-before')?.addEventListener('change', event => changeFilter('started_before', fromDateInput(event.target.value, true)));
+    document.querySelectorAll('[data-date-picker]').forEach(button => button.addEventListener('click', () => {
+      const input = $(button.dataset.datePicker);
+      input?.focus();
+      if (typeof input?.showPicker === 'function') {
+        try { input.showPicker(); } catch (_) { /* Browser keeps the focused native date control as fallback. */ }
+      }
+    }));
     $('mission-saved-search')?.addEventListener('change', event => { if (event.target.value) applySavedSearch(event.target.value); else { state.activeSearchId = ''; renderSavedSearches(); updateRoute(); } });
     $('mission-save-search')?.addEventListener('click', () => openSavedSearchDialog('create'));
     $('mission-update-search')?.addEventListener('click', () => openSavedSearchDialog('update'));

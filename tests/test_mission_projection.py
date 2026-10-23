@@ -101,6 +101,26 @@ async def test_concurrent_health_and_mission_reads_share_one_quality_refresh(tmp
 
 
 @pytest.mark.asyncio
+async def test_expired_completed_projection_does_not_force_database_rebuild(tmp_path, monkeypatch):
+    db = TraceDB(tmp_path / "completed-projection.db")
+    await db.initialize()
+    await db.save_trace(Trace(
+        trace_id="completed-trace", session_id="completed-mission",
+        task_input="Completed work", status=SpanStatus.DONE,
+        start_time=10, end_time=20,
+    ))
+    await db.refresh_mission_projection()
+    with sqlite3.connect(db.db_path) as conn:
+        conn.execute("UPDATE projection_state SET updated_at=0 WHERE name='missions'")
+
+    async def unexpected_rebuild(*_args, **_kwargs):
+        raise AssertionError("unchanged completed missions must not trigger a full rebuild")
+
+    monkeypatch.setattr(db, "refresh_mission_projection", unexpected_rebuild)
+    await db.ensure_mission_projection(max_age_seconds=0)
+
+
+@pytest.mark.asyncio
 async def test_mission_projection_groups_runs_and_exposes_detail(tmp_path):
     db = TraceDB(tmp_path / "missions.db")
     await db.initialize()

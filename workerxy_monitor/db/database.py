@@ -1752,8 +1752,12 @@ class TraceDB:
                 row = await cursor.fetchone()
             async with conn.execute("SELECT COUNT(*) FROM missions") as cursor:
                 count = int((await cursor.fetchone())[0])
+            async with conn.execute(
+                "SELECT EXISTS(SELECT 1 FROM missions WHERE lifecycle='active')"
+            ) as cursor:
+                has_active = bool((await cursor.fetchone())[0])
         expired = row is None or row[1] is None or float(row[1]) < time.time() - max_age_seconds
-        if row is None or bool(row[0]) or count == 0 or expired:
+        if row is None or bool(row[0]) or count == 0 or (expired and has_active):
             await self.refresh_mission_projection()
 
     @staticmethod
@@ -1822,7 +1826,9 @@ class TraceDB:
         started_before: Optional[float] = None,
     ) -> List[Mission]:
         await self.ensure_mission_projection()
-        if any((risk_level, signal_type, approval_status, policy_status, control_outcome, verification_status, tool_name)):
+        # Control filters below read authoritative span telemetry directly.  Do not
+        # make a simple approval/tool filter wait for a full forensic rebuild.
+        if any((risk_level, signal_type, control_outcome)):
             await self.ensure_forensic_projection()
         clauses: List[str] = []
         params: List[Any] = []
@@ -1851,19 +1857,27 @@ class TraceDB:
         correlated = []
         correlated_params: List[Any] = []
         if approval_status:
-            correlated.append("a.approval_status=?")
-            correlated_params.append(approval_status)
+            correlated.append("LOWER(COALESCE(json_extract(s.metadata_json, '$.approval_status'), 'unknown'))=?")
+            correlated_params.append(approval_status.lower())
         if policy_status:
-            correlated.append("LOWER(COALESCE(json_extract(e.metadata_json, '$.policy_status'), json_extract(e.metadata_json, '$.safety_status'), 'unknown'))=?")
-            correlated_params.append(policy_status)
+            correlated.append("LOWER(COALESCE(json_extract(s.metadata_json, '$.policy_status'), json_extract(s.metadata_json, '$.safety_status'), 'unknown'))=?")
+            correlated_params.append(policy_status.lower())
         if verification_status:
-            correlated.append("a.verification_status=?")
-            correlated_params.append(verification_status)
+            correlated.append(
+                "LOWER(COALESCE(json_extract(s.metadata_json, '$.verification_status'), "
+                "CASE WHEN LOWER(s.name) LIKE '%verif%' AND LOWER(s.status)='done' "
+                "THEN 'verified' ELSE 'unknown' END))=?"
+            )
+            correlated_params.append(verification_status.lower())
         if tool_name:
-            correlated.append("a.tool_name LIKE ?")
+            correlated.append("s.name LIKE ?")
             correlated_params.append(f"%{tool_name}%")
         if correlated:
-            clauses.append("EXISTS (SELECT 1 FROM investigation_actions a JOIN investigation_events e ON e.event_id=a.event_id WHERE e.mission_id=m.mission_id AND " + " AND ".join(correlated) + ")")
+            clauses.append(
+                "EXISTS (SELECT 1 FROM traces t JOIN spans s ON s.trace_id=t.trace_id "
+                "WHERE t.session_id=m.session_id AND s.kind='tool' AND "
+                + " AND ".join(correlated) + ")"
+            )
             params.extend(correlated_params)
         if control_outcome:
             clauses.append("EXISTS (SELECT 1 FROM forensic_changes c WHERE c.mission_id=m.mission_id AND c.control_outcome=?)")

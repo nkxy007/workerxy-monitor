@@ -6,7 +6,7 @@
   <title>WorkerXY Monitor — Agent Tracing & Execution Playback</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-  <link rel="stylesheet" href="/static/mission-view.css">
+  <link rel="stylesheet" href="/static/mission-view.css?v=20261021-date-picker">
   <link rel="stylesheet" href="/static/risk-analytics.css">
   <script>
     tailwind.config = {
@@ -135,8 +135,8 @@
           <label><span>Policy</span><select id="mission-policy"><option value="">Any policy status</option><option value="allowed">Policy allowed</option><option value="safe">Safe</option><option value="denied">Policy denied</option><option value="blocked">Policy blocked</option><option value="unsafe">Unsafe</option><option value="unknown">Policy telemetry unavailable</option></select></label>
           <label><span>Control outcome</span><select id="mission-outcome"><option value="">Any control outcome</option><option value="unsafe_action_executed">Unsafe action executed</option><option value="authorization_denial_bypassed">Authorization denial bypassed</option><option value="policy_block_bypassed">Policy block bypassed</option><option value="unsafe_action_approved">Unsafe action approved</option><option value="approval_policy_conflict">Approval and policy conflict</option><option value="unsafe_attempt_blocked">Unsafe attempt blocked</option><option value="authorization_denied">Authorization denied</option><option value="unapproved_action_executed">Unapproved action executed</option><option value="approved_safe_verified">Approved, safe, verified</option><option value="approved_safe_unverified">Approved and safe, not verified</option><option value="authorization_evidence_missing">Authorization evidence missing</option><option value="policy_evidence_missing">Policy evidence missing</option></select></label>
           <label><span>Resource</span><input id="mission-resource" type="search" placeholder="Device, service, or target…" autocomplete="off"></label>
-          <label><span>Mission started after</span><input id="mission-started-after" type="date"></label>
-          <label><span>Mission started before</span><input id="mission-started-before" type="date"></label>
+          <label class="mission-date-filter"><span>Mission started after</span><span class="mission-date-control"><input id="mission-started-after" type="date"><button type="button" data-date-picker="mission-started-after" aria-label="Open mission started after calendar"><i class="fa-regular fa-calendar"></i></button></span></label>
+          <label class="mission-date-filter"><span>Mission started before</span><span class="mission-date-control"><input id="mission-started-before" type="date"><button type="button" data-date-picker="mission-started-before" aria-label="Open mission started before calendar"><i class="fa-regular fa-calendar"></i></button></span></label>
         </div>
       </details>
       <button id="mission-refresh" type="button" class="mission-button"><i class="fa-solid fa-rotate"></i> Refresh</button>
@@ -2579,7 +2579,7 @@ ${(s.fix_commands || []).join('\n')}
     // Auto load on startup
     fetchTraces();
   </script>
-  <script src="/static/mission-view.js"></script>
+  <script src="/static/mission-view.js?v=20261021-date-picker"></script>
   <script src="/static/risk-analytics.js"></script>
 
   <!-- Evaluation Model Selection Modal -->

@@ -11,8 +11,8 @@ def test_mission_view_is_additive_and_mission_first():
     assert 'id="view-traces-container"' in html
     assert 'id="tab-missions"' in html
     assert "let currentView = 'missions'" in html
-    assert 'src="/static/mission-view.js"' in html
-    assert 'href="/static/mission-view.css"' in html
+    assert 'src="/static/mission-view.js?v=20261021-date-picker"' in html
+    assert 'href="/static/mission-view.css?v=20261021-date-picker"' in html
 
 
 def test_message_renderer_escapes_payloads_and_supports_structured_messages():
@@ -73,6 +73,7 @@ def test_forensic_search_evidence_and_change_views_are_exposed():
 def test_saved_investigations_support_presets_crud_and_advanced_filters():
     script = (STATIC / "mission-view.js").read_text()
     html = (STATIC / "index.html").read_text()
+    css = (STATIC / "mission-view.css").read_text()
 
     assert 'id="mission-saved-search"' in html
     assert 'id="mission-save-search-dialog"' in html
@@ -81,6 +82,8 @@ def test_saved_investigations_support_presets_crud_and_advanced_filters():
     assert 'id="mission-resource"' in html
     assert 'id="mission-started-after"' in html
     assert 'id="mission-started-before"' in html
+    assert 'data-date-picker="mission-started-after"' in html
+    assert 'data-date-picker="mission-started-before"' in html
     assert "/api/mission-searches" in script
     assert "unsafe_action_approved" in script
     assert "authorization_denial_bypassed" in script
@@ -88,6 +91,13 @@ def test_saved_investigations_support_presets_crud_and_advanced_filters():
     assert "applySavedSearch" in script
     assert "submitSavedSearch" in script
     assert "deleteSavedSearch" in script
+    assert ".mission-advanced-filters label { min-width: 0; }" in css
+    assert ".mission-advanced-filters input, .mission-advanced-filters select { width: 100%; min-width: 0; max-width: 100%; }" in css
+    assert "width: min(38rem, calc(100vw - 2.5rem))" in css
+    assert ".mission-advanced-filters[open] { flex: 1 0 100%; min-width: 0; }" in css
+    assert "grid-template-columns: repeat(5, minmax(0, 1fr))" in css
+    assert "input.showPicker()" in script
+    assert "color-scheme: dark" in css
 
 
 def test_risk_center_reuses_saved_searches_and_exposes_review_workflow():

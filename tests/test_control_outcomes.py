@@ -99,3 +99,20 @@ async def test_authorization_and_policy_filters_correlate_on_same_action(tmp_pat
 
     outcomes = await db.list_missions(control_outcome="unsafe_action_executed")
     assert [item.mission_id for item in outcomes] == ["same-action"]
+
+
+@pytest.mark.asyncio
+async def test_approval_filter_does_not_rebuild_dirty_forensic_projections(tmp_path, monkeypatch):
+    db = TraceDB(tmp_path / "approval-filter.db")
+    await db.initialize()
+    await _action(db, "approved", "one", approval="granted", policy="allowed")
+    await _action(db, "denied", "one", approval="denied", policy="allowed")
+    await db.ensure_mission_projection()
+
+    async def unexpected_rebuild(*_args, **_kwargs):
+        raise AssertionError("approval filtering must not rebuild forensic projections")
+
+    monkeypatch.setattr(db, "ensure_forensic_projection", unexpected_rebuild)
+
+    matches = await db.list_missions(approval_status="GRANTED")
+    assert [item.mission_id for item in matches] == ["approved"]
