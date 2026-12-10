@@ -145,9 +145,10 @@ async def list_missions(
     resource: Optional[str] = Query(default=None, max_length=240),
     started_after: Optional[float] = Query(default=None, ge=0),
     started_before: Optional[float] = Query(default=None, ge=0),
+    sort: Literal["attention", "latest_run", "oldest_run", "longest_session"] = Query(default="attention"),
     q: Optional[str] = Query(default=None, max_length=240),
 ):
-    """List attention-sorted mission projections without changing trace APIs."""
+    """List mission projections using the selected stable ordering."""
     db = get_trace_db()
     await db.initialize()
     page = await db.list_missions(
@@ -167,6 +168,7 @@ async def list_missions(
         resource=resource,
         started_after=started_after,
         started_before=started_before,
+        sort_by=sort,
     )
     has_more = len(page) > limit
     items = page[:limit]
@@ -370,6 +372,17 @@ async def get_mission_timeline(
     if timeline is None:
         raise HTTPException(status_code=404, detail=f"Mission '{mission_id}' not found.")
     return timeline.model_dump(mode="json")
+
+
+@router.get("/missions/{mission_id}/timing")
+async def get_mission_timing(mission_id: str):
+    """Return session wall-clock timing, exclusive step time, and bottleneck data."""
+    db = get_trace_db()
+    await db.initialize()
+    timing = await db.get_mission_timing(mission_id)
+    if timing is None:
+        raise HTTPException(status_code=404, detail=f"Mission '{mission_id}' not found.")
+    return timing.model_dump(mode="json")
 
 
 @router.get("/missions/{mission_id}/forensics")

@@ -15,6 +15,9 @@ from workerxy_monitor.models.investigation import (
     InvestigationEvidence,
     InvestigationEvent,
     InvestigationTimeline,
+    MissionTiming,
+    MissionTimingRun,
+    MissionTimingStep,
 )
 from workerxy_monitor.models.forensic import (
     ForensicArtifact,
@@ -42,6 +45,9 @@ __all__ = [
     "InvestigationEvidence",
     "InvestigationEvent",
     "InvestigationTimeline",
+    "MissionTiming",
+    "MissionTimingRun",
+    "MissionTimingStep",
     "ForensicArtifact",
     "ForensicChange",
     "ForensicFinding",

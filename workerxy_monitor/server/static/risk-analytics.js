@@ -112,7 +112,7 @@
     renderHotList('risk-hot-tools', data.recurring?.tools || [], 'tools');
     renderQuality(data.quality || {});
     $('risk-analytics-generated').textContent = `Generated ${new Date(Number(data.generated_at || 0) * 1000).toLocaleString()} · ${label(data.granularity)} buckets · ${data.window_days}-day window`;
-    setStatus(data.summary?.total ? '' : 'No Phase 6.2 detections fall inside this time window. Existing benchmark analytics remain available below.', false);
+    setStatus(data.summary?.total ? '' : 'No risk detections fall inside this time window. Existing benchmark analytics remain available below.', false);
   }
 
   async function loadMissionRiskAnalytics() {

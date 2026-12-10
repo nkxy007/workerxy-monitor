@@ -31,6 +31,9 @@ async def test_risk_rule_migration_uses_indexed_durable_review_tables(tmp_path):
 
     with sqlite3.connect(path) as conn:
         assert {row[0] for row in conn.execute("SELECT version FROM schema_migrations")} == {1, 2, 3, 4, 5, 6, 7}
+        starter_rules = conn.execute(
+            "SELECT rule_id,enabled,archived FROM mission_risk_rules WHERE rule_id LIKE 'starter-rule-%'"
+        ).fetchall()
         detection_plan = " ".join(str(value) for row in conn.execute(
             "EXPLAIN QUERY PLAN SELECT * FROM mission_risk_detections "
             "WHERE active=1 AND status='open' ORDER BY last_detected_at DESC"
@@ -46,6 +49,21 @@ async def test_risk_rule_migration_uses_indexed_durable_review_tables(tmp_path):
     assert "idx_mission_risk_detections_inbox" in detection_plan
     assert "idx_mission_detection_reviews_detection" in review_plan
     assert "idx_mission_risk_detections_first_detected" in trend_plan
+    assert len(starter_rules) == 8
+    assert all(enabled == 0 and archived == 0 for _, enabled, archived in starter_rules)
+
+    # Re-initialization must not undo operator choices on starter rules.
+    with sqlite3.connect(path) as conn:
+        conn.execute("UPDATE mission_risk_rules SET enabled=1 WHERE rule_id='starter-rule-critical-risk'")
+        conn.execute("UPDATE mission_risk_rules SET archived=1 WHERE rule_id='starter-rule-tool-failure'")
+    await TraceDB(path).initialize()
+    with sqlite3.connect(path) as conn:
+        assert conn.execute(
+            "SELECT enabled FROM mission_risk_rules WHERE rule_id='starter-rule-critical-risk'"
+        ).fetchone()[0] == 1
+        assert conn.execute(
+            "SELECT archived FROM mission_risk_rules WHERE rule_id='starter-rule-tool-failure'"
+        ).fetchone()[0] == 1
 
 
 @pytest.mark.asyncio
@@ -123,7 +141,10 @@ async def test_rules_reuse_saved_searches_and_reviews_survive_projection_rebuild
 
             archived = await client.delete(f"/api/risk-rules/{rule['rule_id']}")
             assert archived.status_code == 204
-            assert (await client.get("/api/risk-rules")).json()["items"] == []
+            remaining = (await client.get("/api/risk-rules")).json()["items"]
+            assert all(item["rule_id"] != rule["rule_id"] for item in remaining)
+            assert len(remaining) == 8
+            assert all(item["enabled"] is False for item in remaining)
 
             missing_search = await client.post("/api/risk-rules", json={
                 "name": "Broken", "search_id": "missing", "severity": "high",

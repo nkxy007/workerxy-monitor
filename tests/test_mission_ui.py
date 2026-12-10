@@ -11,8 +11,23 @@ def test_mission_view_is_additive_and_mission_first():
     assert 'id="view-traces-container"' in html
     assert 'id="tab-missions"' in html
     assert "let currentView = 'missions'" in html
-    assert 'src="/static/mission-view.js?v=20261021-date-picker"' in html
-    assert 'href="/static/mission-view.css?v=20261021-date-picker"' in html
+    assert 'src="/static/mission-view.js?v=20261025-risk-starters"' in html
+    assert 'href="/static/mission-view.css?v=20261025-risk-starters"' in html
+
+
+def test_mission_inbox_sort_selector_is_url_backed_and_server_driven():
+    html = (STATIC / "index.html").read_text()
+    script = (STATIC / "mission-view.js").read_text()
+
+    assert 'id="mission-sort"' in html
+    assert 'value="attention"' in html
+    assert 'value="latest_run"' in html
+    assert 'value="oldest_run"' in html
+    assert 'value="longest_session"' in html
+    assert "route.set('sort', state.sort)" in script
+    assert "params.set('sort', state.sort)" in script
+    assert "Latest run ${escapeHTML(relativeTime(mission.latest_run_started_at" in script
+    assert "state.sort = event.target.value;\n      state.selectedId = null;" in script
 
 
 def test_message_renderer_escapes_payloads_and_supports_structured_messages():
@@ -49,6 +64,25 @@ def test_investigation_view_links_events_actions_evidence_and_spans():
     assert "global.openTraceSpan" in script
     assert "View in investigation" in html
     assert "Replay Step:" not in html
+
+
+def test_session_timing_view_exposes_bottlenecks_waterfall_and_source_drilldown():
+    script = (STATIC / "mission-view.js").read_text()
+    css = (STATIC / "mission-view.css").read_text()
+
+    assert "/timing" in script
+    assert "renderTiming" in script
+    assert "Session elapsed" in script
+    assert "Observed activity" in script
+    assert "Self time excludes timed child spans" in script
+    assert "Session waterfall" in script
+    assert "data-timing-metric" in script
+    assert "timing-run-filter" in script
+    assert "data-span-id" in script
+    assert ".timing-bottlenecks" in css
+    assert ".timing-scroll" in css
+    assert ".timing-bar.critical" in css
+    assert "grid-template-columns: repeat(2, minmax(0, 1fr))" in css
 
 
 def test_forensic_search_evidence_and_change_views_are_exposed():
@@ -113,6 +147,17 @@ def test_risk_center_reuses_saved_searches_and_exposes_review_workflow():
     assert "openRiskRuleDialog" in script
     assert "saveDetectionReview" in script
     assert "state.savedSearches.map" in script
+
+
+def test_operator_ui_does_not_expose_internal_delivery_phase_names():
+    files = [STATIC / "index.html", STATIC / "mission-view.js", STATIC / "risk-analytics.js"]
+    text = "\n".join(path.read_text() for path in files)
+
+    assert "Phase 6.1" not in text
+    assert "Phase 6.2" not in text
+    assert "Phase 6.3" not in text
+    assert "Risk operations" in text
+    assert "Mission risk intelligence" in text
 
 
 def test_risk_analytics_adds_trends_quality_and_existing_workflow_drilldowns():

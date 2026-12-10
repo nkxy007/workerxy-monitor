@@ -6,7 +6,7 @@
   <title>WorkerXY Monitor — Agent Tracing & Execution Playback</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-  <link rel="stylesheet" href="/static/mission-view.css?v=20261021-date-picker">
+  <link rel="stylesheet" href="/static/mission-view.css?v=20261025-risk-starters">
   <link rel="stylesheet" href="/static/risk-analytics.css">
   <script>
     tailwind.config = {
@@ -144,7 +144,7 @@
 
     <dialog id="mission-save-search-dialog" class="mission-dialog">
       <form id="mission-save-search-form">
-        <div class="mission-dialog-heading"><div><span class="mission-eyebrow">Phase 6.1</span><h3 id="mission-save-search-title">Save investigation</h3></div><button id="mission-save-search-close" type="button" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+        <div class="mission-dialog-heading"><div><span class="mission-eyebrow">Saved investigation</span><h3 id="mission-save-search-title">Save investigation</h3></div><button id="mission-save-search-close" type="button" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
         <p>Save the active mission criteria for repeatable operational review.</p>
         <label><span>Name</span><input id="mission-saved-search-name" required maxlength="120" placeholder="Example: Unverified edge changes"></label>
         <label><span>Description</span><textarea id="mission-saved-search-description-input" maxlength="500" rows="3" placeholder="What should an operator investigate in this view?"></textarea></label>
@@ -156,7 +156,7 @@
     <dialog id="mission-risk-dialog" class="mission-dialog mission-risk-dialog">
       <div class="risk-center-shell">
         <div class="mission-dialog-heading risk-center-heading">
-          <div><span class="mission-eyebrow">Phase 6.2</span><h3>Risk detection & review</h3><p>Rules reuse saved investigations; detections reference existing mission evidence.</p></div>
+          <div><span class="mission-eyebrow">Risk operations</span><h3>Risk detection & review</h3><p>Rules reuse saved investigations; detections reference existing mission evidence.</p></div>
           <div><button id="mission-risk-evaluate" type="button" class="mission-button primary"><i class="fa-solid fa-play"></i> Run rules</button><button id="mission-risk-close" type="button" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
         </div>
         <div id="mission-risk-summary" class="risk-center-summary" aria-live="polite"></div>
@@ -199,7 +199,7 @@
       <aside class="mission-inbox" aria-label="Missions">
         <div class="mission-inbox-heading">
           <div><strong>Mission inbox</strong><span id="mission-count">—</span></div>
-          <small>Attention first</small>
+          <label class="mission-sort"><span class="sr-only">Sort missions</span><i class="fa-solid fa-arrow-down-wide-short"></i><select id="mission-sort"><option value="attention">Attention first</option><option value="latest_run">Latest run</option><option value="oldest_run">Oldest run</option><option value="longest_session">Longest session</option></select></label>
         </div>
         <div id="mission-list" class="mission-list" aria-live="polite">
           <div class="mission-state"><i class="fa-solid fa-circle-notch fa-spin"></i><span>Loading missions…</span></div>
@@ -473,7 +473,7 @@
     <section class="risk-analytics" aria-labelledby="risk-analytics-title">
       <header class="risk-analytics-header">
         <div>
-          <span class="risk-analytics-eyebrow">Phase 6.3 · Mission intelligence</span>
+          <span class="risk-analytics-eyebrow">Mission risk intelligence</span>
           <h2 id="risk-analytics-title">Risk, review, and evidence quality</h2>
           <p>Find recurring unsafe behavior, aging investigations, noisy rules, and evidence gaps across WorkerXY missions.</p>
         </div>
@@ -2579,7 +2579,7 @@ ${(s.fix_commands || []).join('\n')}
     // Auto load on startup
     fetchTraces();
   </script>
-  <script src="/static/mission-view.js?v=20261021-date-picker"></script>
+  <script src="/static/mission-view.js?v=20261025-risk-starters"></script>
   <script src="/static/risk-analytics.js"></script>
 
   <!-- Evaluation Model Selection Modal -->

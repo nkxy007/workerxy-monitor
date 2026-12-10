@@ -2,7 +2,7 @@
   'use strict';
 
   const emptyFilters = () => ({ q: '', lifecycle: '', owner: '', risk: '', signal: '', approval: '', policy: '', outcome: '', verification: '', tool: '', resource: '', started_after: '', started_before: '' });
-  const state = { items: [], selectedId: null, detail: null, timeline: null, forensics: null, selectedEventId: null, offset: 0, hasMore: false, loading: false, pendingReload: false, loaded: false, tab: 'outcome', filters: emptyFilters(), savedSearches: [], activeSearchId: '', saveMode: 'create', riskRules: [], detections: [], riskTab: 'detections', riskRuleId: '', eventFilters: { type: '', lane: '', status: '' } };
+  const state = { items: [], selectedId: null, detail: null, timeline: null, timing: null, forensics: null, selectedEventId: null, offset: 0, hasMore: false, loading: false, pendingReload: false, loaded: false, tab: 'outcome', sort: 'attention', filters: emptyFilters(), savedSearches: [], activeSearchId: '', saveMode: 'create', riskRules: [], detections: [], riskTab: 'detections', riskRuleId: '', eventFilters: { type: '', lane: '', status: '' }, timingFilters: { run: '', metric: 'self_seconds' } };
   const LIMIT = 50;
 
   function escapeHTML(value) {
@@ -151,6 +151,7 @@
     const route = new URLSearchParams();
     if (state.selectedId) route.set('mission', state.selectedId);
     if (state.tab !== 'outcome') route.set('tab', state.tab);
+    if (state.sort !== 'attention') route.set('sort', state.sort);
     if (state.activeSearchId) route.set('saved_search', state.activeSearchId);
     Object.entries(state.filters).forEach(([key, value]) => { if (value) route.set(key, value); });
     history.replaceState(null, '', `#${route}`);
@@ -191,7 +192,7 @@
       <button class="mission-item${state.selectedId === mission.mission_id ? ' active' : ''}" data-mission-id="${escapeHTML(mission.mission_id)}" type="button">
         <div class="mission-item-top"><span class="mission-item-title">${escapeHTML(mission.title || mission.objective || 'Untitled mission')}</span><span class="mission-badge ${escapeHTML(mission.lifecycle)}">${escapeHTML(label(mission.lifecycle))}</span></div>
         <div class="mission-item-objective">${escapeHTML(mission.objective || 'No objective captured')}</div>
-        <div class="mission-item-meta"><span><i class="fa-regular fa-user"></i> ${escapeHTML(mission.owner || 'unattributed')}</span><span>${escapeHTML(relativeTime(mission.last_activity_at || mission.updated_at))}</span></div>
+        <div class="mission-item-meta"><span><i class="fa-regular fa-user"></i> ${escapeHTML(mission.owner || 'unattributed')}</span><span title="${escapeHTML(`Latest run: ${formatTime(mission.latest_run_started_at)}`)}"><i class="fa-regular fa-clock"></i> Latest run ${escapeHTML(relativeTime(mission.latest_run_started_at || mission.updated_at))}</span></div>
         <div class="mission-item-stats"><span><i class="fa-solid fa-route"></i> ${formatNumber(mission.run_count)} runs</span><span><i class="fa-solid fa-shield-halved"></i> ${escapeHTML(riskLabel(mission.risk_level))}</span><span><i class="fa-solid fa-triangle-exclamation"></i> ${formatNumber(mission.risk_signal_count)} signals</span></div>
       </button>`).join('');
     container.querySelectorAll('[data-mission-id]').forEach(button => button.addEventListener('click', () => selectMission(button.dataset.missionId)));
@@ -372,7 +373,7 @@
     const container = $('mission-risk-rule-list');
     const visibleRules = state.riskRules.filter(rule => !rule.archived);
     if (!visibleRules.length) {
-      container.innerHTML = '<div class="mission-state"><i class="fa-solid fa-shield"></i><span>No rules yet. Create one from an existing saved investigation.</span></div>';
+      container.innerHTML = '<div class="mission-state"><i class="fa-solid fa-shield"></i><span>No active rules are available. Create a rule from a saved investigation.</span></div>';
       renderRiskSummary();
       return;
     }
@@ -503,9 +504,10 @@
     }
     if (state.loaded && !reset && state.items.length) return;
     state.loading = true;
-    if (reset === true) { state.offset = 0; state.items = []; state.detail = null; state.timeline = null; state.forensics = null; }
+    if (reset === true) { state.offset = 0; state.items = []; state.detail = null; state.timeline = null; state.timing = null; state.forensics = null; }
     try {
       const params = new URLSearchParams({ limit: LIMIT, offset: state.offset });
+      params.set('sort', state.sort);
       Object.entries(state.filters).forEach(([key, value]) => { if (value) params.set(key === 'q' ? 'q' : key, value); });
       // A cold mission read can rebuild derived SQLite projections. Read health
       // after it completes so the first UI load does not contend with that write.
@@ -609,6 +611,75 @@
     </div>`;
   }
 
+  function timingDepth(step, byId) {
+    let depth = 0;
+    let parent = step.parent_event_id;
+    const seen = new Set([step.event_id]);
+    while (parent && byId.has(parent) && !seen.has(parent) && depth < 5) {
+      seen.add(parent);
+      depth += 1;
+      parent = byId.get(parent).parent_event_id;
+    }
+    return depth;
+  }
+
+  function renderTiming() {
+    const timing = state.timing;
+    if (!timing) return '<div class="mission-panel"><div class="mission-state"><i class="fa-solid fa-circle-notch fa-spin"></i><span>Analyzing session timing…</span></div></div>';
+    const allSteps = timing.steps || [];
+    const runId = state.timingFilters.run;
+    const steps = allSteps.filter(step => !runId || step.run_id === runId);
+    const timed = steps.filter(step => Number(step.duration_seconds) > 0);
+    const run = (timing.runs || []).find(item => item.run_id === runId);
+    const scopeStart = run ? Number(run.started_at) : Number(timing.started_at || 0);
+    const scopeElapsed = Math.max(.001, run ? Number(run.elapsed_seconds) : Number(timing.elapsed_seconds));
+    const metric = state.timingFilters.metric === 'duration_seconds' ? 'duration_seconds' : 'self_seconds';
+    const byId = new Map(allSteps.map(step => [step.event_id, step]));
+    const ranked = timed.slice().sort((a, b) => Number(b[metric]) - Number(a[metric])).slice(0, 6);
+    const displayed = timed.slice().sort((a, b) => Number(a.started_at) - Number(b.started_at)).slice(0, 250);
+    const coverage = timing.elapsed_seconds ? Math.min(100, Number(timing.active_seconds) / Number(timing.elapsed_seconds) * 100) : 0;
+    const axis = [0, .25, .5, .75, 1].map(point => `<span style="left:${point * 100}%">${escapeHTML(duration(scopeElapsed * point))}</span>`).join('');
+    const rows = displayed.map(step => {
+      const left = Math.max(0, (Number(step.started_at) - scopeStart) / scopeElapsed * 100);
+      const width = Math.max(.35, Number(step.duration_seconds) / scopeElapsed * 100);
+      const clippedWidth = Math.max(.35, Math.min(100 - Math.min(left, 99.65), width));
+      const depth = timingDepth(step, byId);
+      const classes = [step.status === 'error' ? 'error' : '', step.is_critical ? 'critical' : '', step.is_parallel ? 'parallel' : '', !step.timing_complete ? 'running' : ''].filter(Boolean).join(' ');
+      const detail = `${duration(step.duration_seconds)} total · ${duration(step.self_seconds)} self · ${Number(step.duration_percent || 0).toFixed(1)}% of session`;
+      return `<div class="timing-row">
+        <button type="button" class="timing-step-label" data-trace-id="${escapeHTML(step.trace_id)}" data-span-id="${escapeHTML(step.span_id)}" style="--timing-depth:${depth}" title="Open source span: ${escapeHTML(step.title)}"><i class="fa-solid ${eventIcon(step)}"></i><span><strong>${escapeHTML(step.title)}</strong><small>${escapeHTML(step.actor || step.lane)} · ${escapeHTML(label(step.category))}</small></span></button>
+        <div class="timing-track" title="${escapeHTML(detail)}"><button type="button" class="timing-bar ${classes}" data-trace-id="${escapeHTML(step.trace_id)}" data-span-id="${escapeHTML(step.span_id)}" aria-label="${escapeHTML(`${step.title}, ${detail}`)}" style="left:${Math.min(left, 99.65).toFixed(3)}%;width:${clippedWidth.toFixed(3)}%"><span>${width >= 10 ? escapeHTML(duration(step.duration_seconds)) : ''}</span></button></div>
+        <div class="timing-values"><strong>${escapeHTML(duration(step.duration_seconds))}</strong><span>${escapeHTML(duration(step.self_seconds))} self</span></div>
+      </div>`;
+    }).join('');
+    const bottlenecks = ranked.map((step, index) => {
+      const value = Number(step[metric]);
+      const max = Math.max(.001, Number(ranked[0]?.[metric] || 0));
+      return `<button type="button" class="timing-bottleneck" data-trace-id="${escapeHTML(step.trace_id)}" data-span-id="${escapeHTML(step.span_id)}"><span class="timing-rank">${index + 1}</span><span><strong>${escapeHTML(step.title)}</strong><small>${escapeHTML(step.actor || step.lane)} · ${escapeHTML(label(step.category))}</small></span><span class="timing-bottleneck-value"><strong>${escapeHTML(duration(value))}</strong><i style="--timing-width:${(value / max * 100).toFixed(2)}%"></i></span></button>`;
+    }).join('');
+    return `<div class="mission-panel timing-panel">
+      ${timing.partial ? '<div class="investigation-warning"><i class="fa-solid fa-circle-info"></i><span>Some timing is incomplete or inferred. Running steps show elapsed time so far; source spans remain authoritative.</span></div>' : ''}
+      <section class="mission-section timing-summary">
+        <div class="timing-summary-card primary"><span>Session elapsed</span><strong>${escapeHTML(duration(timing.elapsed_seconds))}</strong><small>First event to last event</small></div>
+        <div class="timing-summary-card"><span>Observed activity</span><strong>${escapeHTML(duration(timing.active_seconds))}</strong><small>${coverage.toFixed(1)}% wall-clock coverage</small></div>
+        <div class="timing-summary-card"><span>Unobserved / idle</span><strong>${escapeHTML(duration(timing.idle_seconds))}</strong><small>No timed span was active</small></div>
+        <div class="timing-summary-card"><span>Parallel work</span><strong>${escapeHTML(duration(timing.parallel_seconds))}</strong><small>Overlapping sibling steps</small></div>
+        <div class="timing-summary-card"><span>Timed steps</span><strong>${formatNumber(timing.timed_step_count)}</strong><small>${formatNumber(timing.untimed_step_count)} without timing</small></div>
+      </section>
+      <section class="mission-section">
+        <div class="timing-heading"><div><span class="mission-section-label">Bottleneck ranking</span><h3>Where the session spent time</h3></div><div class="timing-segmented" role="group" aria-label="Bottleneck metric"><button type="button" data-timing-metric="self_seconds" class="${metric === 'self_seconds' ? 'active' : ''}">Self time</button><button type="button" data-timing-metric="duration_seconds" class="${metric === 'duration_seconds' ? 'active' : ''}">Total time</button></div></div>
+        <p class="timing-help">Self time excludes timed child spans, preventing nested operations from being counted twice. Total time shows the full span envelope.</p>
+        <div class="timing-bottlenecks">${bottlenecks || '<p class="mission-muted">No timed steps are available for this scope.</p>'}</div>
+      </section>
+      <section class="mission-section timing-chart-section">
+        <div class="timing-heading"><div><span class="mission-section-label">Session waterfall</span><h3>Every step on the wall clock</h3></div><label class="timing-run-filter"><span>Run</span><select id="timing-run-filter"><option value="">Entire session</option>${(timing.runs || []).map(item => `<option value="${escapeHTML(item.run_id)}" ${runId === item.run_id ? 'selected' : ''}>${escapeHTML(item.run_id)} · ${escapeHTML(duration(item.elapsed_seconds))}</option>`).join('')}</select></label></div>
+        <div class="timing-legend"><span><i class="critical"></i> Critical path</span><span><i class="parallel"></i> Parallel</span><span><i class="error"></i> Error</span><span>Total and self time stay visible at every width</span></div>
+        <div class="timing-scroll"><div class="timing-chart"><div class="timing-axis"><span></span><div>${axis}</div><span>total / self</span></div>${rows || '<div class="mission-state"><span>No timed spans are available.</span></div>'}</div></div>
+        ${timed.length > displayed.length ? `<p class="timing-limit">Showing the first ${formatNumber(displayed.length)} of ${formatNumber(timed.length)} timed steps. Use a run filter to narrow the view.</p>` : ''}
+      </section>
+    </div>`;
+  }
+
   function renderMessages(mission) {
     const messages = (mission.traces || []).map(trace => `<section class="mission-section"><div class="mission-section-label">${escapeHTML(trace.run_id || trace.trace_id)} · ${escapeHTML(formatTime(trace.start_time))}</div><h3>Input</h3>${MessageRenderer.render(trace.task_input, 'user') || '<p class="mission-muted">No input captured.</p>'}<h3 style="margin-top:1rem">Output</h3>${MessageRenderer.render(trace.task_output, 'assistant') || '<p class="mission-muted">No output captured.</p>'}</section>`).join('');
     return `<div class="mission-panel">${messages || '<section class="mission-section"><p class="mission-muted">No messages are available.</p></section>'}</div>`;
@@ -642,8 +713,8 @@
   function renderDetail() {
     const mission = state.detail;
     if (!mission) return;
-    const tabs = [['outcome', 'Outcome'], ['activity', 'Investigation'], ['evidence', 'Evidence'], ['changes', 'Changes'], ['messages', 'Messages'], ['execution', 'Runs & traces'], ['quality', 'Quality']];
-    const content = { outcome: renderOutcome, activity: renderActivity, evidence: renderEvidence, changes: renderChanges, messages: renderMessages, execution: renderExecution, quality: renderQuality }[state.tab](mission);
+    const tabs = [['outcome', 'Outcome'], ['activity', 'Investigation'], ['timing', 'Timing'], ['evidence', 'Evidence'], ['changes', 'Changes'], ['messages', 'Messages'], ['execution', 'Runs & traces'], ['quality', 'Quality']];
+    const content = { outcome: renderOutcome, activity: renderActivity, timing: renderTiming, evidence: renderEvidence, changes: renderChanges, messages: renderMessages, execution: renderExecution, quality: renderQuality }[state.tab](mission);
     $('mission-detail').innerHTML = `${renderHero(mission)}<nav class="mission-tabs" aria-label="Mission detail sections">${tabs.map(([key, text]) => `<button type="button" class="mission-tab${state.tab === key ? ' active' : ''}" data-mission-tab="${key}">${text}</button>`).join('')}</nav><div id="mission-panel-content">${content}</div>`;
     $('mission-detail').querySelectorAll('[data-mission-tab]').forEach(button => button.addEventListener('click', () => {
       state.tab = button.dataset.missionTab;
@@ -653,18 +724,22 @@
     $('mission-detail').querySelectorAll('[data-trace-id]').forEach(button => button.addEventListener('click', () => openTrace(button.dataset.traceId, button.dataset.spanId)));
     $('mission-detail').querySelectorAll('[data-event-id]').forEach(button => button.addEventListener('click', () => { state.selectedEventId = button.dataset.eventId; renderDetail(); }));
     [['event-type-filter', 'type'], ['event-lane-filter', 'lane'], ['event-status-filter', 'status']].forEach(([id, key]) => $(id)?.addEventListener('change', event => { state.eventFilters[key] = event.target.value; renderDetail(); }));
+    $('timing-run-filter')?.addEventListener('change', event => { state.timingFilters.run = event.target.value; renderDetail(); });
+    $('mission-detail').querySelectorAll('[data-timing-metric]').forEach(button => button.addEventListener('click', () => { state.timingFilters.metric = button.dataset.timingMetric; renderDetail(); }));
   }
 
   async function selectMission(id, scroll) {
+    if (state.selectedId !== id) state.timingFilters.run = '';
     state.selectedId = id;
     state.tab = scroll === false ? state.tab : 'outcome';
     updateRoute();
     renderMissionList();
     $('mission-detail').innerHTML = '<div class="mission-state"><i class="fa-solid fa-circle-notch fa-spin"></i><span>Loading mission detail…</span></div>';
     try {
-      [state.detail, state.timeline, state.forensics] = await Promise.all([
+      [state.detail, state.timeline, state.timing, state.forensics] = await Promise.all([
         fetchJSON(`/api/missions/${encodeURIComponent(id)}`),
         fetchJSON(`/api/missions/${encodeURIComponent(id)}/timeline`),
+        fetchJSON(`/api/missions/${encodeURIComponent(id)}/timing`),
         fetchJSON(`/api/missions/${encodeURIComponent(id)}/forensics`)
       ]);
       state.detail.risk_level = state.forensics.risk_level;
@@ -705,12 +780,14 @@
     const route = new URLSearchParams(global.location?.hash?.replace(/^#/, '') || '');
     state.selectedId = route.get('mission');
     state.activeSearchId = route.get('saved_search') || '';
-    if (['outcome', 'activity', 'evidence', 'changes', 'messages', 'execution', 'quality'].includes(route.get('tab'))) state.tab = route.get('tab');
+    if (['attention', 'latest_run', 'oldest_run', 'longest_session'].includes(route.get('sort'))) state.sort = route.get('sort');
+    if (['outcome', 'activity', 'timing', 'evidence', 'changes', 'messages', 'execution', 'quality'].includes(route.get('tab'))) state.tab = route.get('tab');
     Object.keys(state.filters).forEach(key => { state.filters[key] = route.get(key) || ''; });
     for (const key of ['started_after', 'started_before']) {
       if (state.filters[key]) state.filters[key] = Number(state.filters[key]);
     }
     syncFilterControls();
+    if ($('mission-sort')) $('mission-sort').value = state.sort;
     const changeFilter = (key, value) => { state.filters[key] = value; state.selectedId = null; updateRoute(); loadMissions(true); };
     $('mission-search')?.addEventListener('input', debounce(event => { state.filters.q = event.target.value.trim(); state.selectedId = null; updateRoute(); loadMissions(true); }, 250));
     [['mission-lifecycle', 'lifecycle'], ['mission-owner', 'owner'], ['mission-risk', 'risk'], ['mission-signal', 'signal'], ['mission-approval', 'approval'], ['mission-policy', 'policy'], ['mission-outcome', 'outcome'], ['mission-verification', 'verification']].forEach(([id, key]) => $(id)?.addEventListener('change', event => changeFilter(key, event.target.value)));
@@ -718,6 +795,12 @@
     $('mission-resource')?.addEventListener('input', debounce(event => changeFilter('resource', event.target.value.trim()), 300));
     $('mission-started-after')?.addEventListener('change', event => changeFilter('started_after', fromDateInput(event.target.value, false)));
     $('mission-started-before')?.addEventListener('change', event => changeFilter('started_before', fromDateInput(event.target.value, true)));
+    $('mission-sort')?.addEventListener('change', event => {
+      state.sort = event.target.value;
+      state.selectedId = null;
+      updateRoute();
+      loadMissions(true);
+    });
     document.querySelectorAll('[data-date-picker]').forEach(button => button.addEventListener('click', () => {
       const input = $(button.dataset.datePicker);
       input?.focus();

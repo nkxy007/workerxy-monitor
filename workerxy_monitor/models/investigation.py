@@ -72,3 +72,55 @@ class InvestigationTimeline(BaseModel):
     counts: Dict[str, int] = Field(default_factory=dict)
     lanes: List[str] = Field(default_factory=list)
     events: List[InvestigationEvent] = Field(default_factory=list)
+
+
+class MissionTimingStep(BaseModel):
+    """A timed span normalized for session-level bottleneck analysis."""
+    event_id: str
+    parent_event_id: Optional[str] = None
+    run_id: Optional[str] = None
+    trace_id: str
+    span_id: str
+    title: str
+    actor: Optional[str] = None
+    lane: str
+    category: str
+    status: str
+    started_at: float
+    ended_at: Optional[float] = None
+    duration_seconds: float = 0.0
+    self_seconds: float = 0.0
+    offset_seconds: float = 0.0
+    elapsed_percent: float = 0.0
+    duration_percent: float = 0.0
+    is_critical: bool = False
+    is_parallel: bool = False
+    timing_complete: bool = True
+    quality_flags: List[str] = Field(default_factory=list)
+
+
+class MissionTimingRun(BaseModel):
+    run_id: str
+    trace_id: str
+    started_at: float
+    ended_at: Optional[float] = None
+    elapsed_seconds: float = 0.0
+    step_count: int = 0
+    timed_step_count: int = 0
+
+
+class MissionTiming(BaseModel):
+    """Wall-clock and exclusive-time analysis for every run in a mission."""
+    mission_id: str
+    generated_at: float
+    started_at: Optional[float] = None
+    ended_at: Optional[float] = None
+    elapsed_seconds: float = 0.0
+    active_seconds: float = 0.0
+    idle_seconds: float = 0.0
+    parallel_seconds: float = 0.0
+    timed_step_count: int = 0
+    untimed_step_count: int = 0
+    partial: bool = False
+    runs: List[MissionTimingRun] = Field(default_factory=list)
+    steps: List[MissionTimingStep] = Field(default_factory=list)

@@ -163,6 +163,34 @@ async def test_mission_projection_groups_runs_and_exposes_detail(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_mission_inbox_supports_latest_oldest_and_longest_sorting(tmp_path):
+    db = TraceDB(tmp_path / "mission-sorting.db")
+    await db.initialize()
+    traces = [
+        Trace(trace_id="old-failed", session_id="mission-old", run_id="run-old",
+              task_input="Old failure", status=SpanStatus.ERROR, start_time=10, end_time=15),
+        Trace(trace_id="long", session_id="mission-long", run_id="run-long",
+              task_input="Long session", status=SpanStatus.DONE, start_time=50, end_time=100),
+        Trace(trace_id="new", session_id="mission-new", run_id="run-new",
+              task_input="Newest run", status=SpanStatus.DONE, start_time=200, end_time=210),
+    ]
+    for trace in traces:
+        await db.save_trace(trace)
+    await db.refresh_mission_projection()
+
+    attention = await db.list_missions(sort_by="attention")
+    latest = await db.list_missions(sort_by="latest_run")
+    oldest = await db.list_missions(sort_by="oldest_run")
+    longest = await db.list_missions(sort_by="longest_session")
+
+    assert [item.mission_id for item in attention] == ["mission-old", "mission-new", "mission-long"]
+    assert [item.mission_id for item in latest] == ["mission-new", "mission-long", "mission-old"]
+    assert [item.latest_run_started_at for item in latest] == [200, 50, 10]
+    assert [item.mission_id for item in oldest] == ["mission-old", "mission-long", "mission-new"]
+    assert [item.mission_id for item in longest] == ["mission-long", "mission-new", "mission-old"]
+
+
+@pytest.mark.asyncio
 async def test_mission_and_health_api_contracts(tmp_path):
     db = TraceDB(tmp_path / "mission-api.db")
     await db.initialize()
@@ -180,6 +208,13 @@ async def test_mission_and_health_api_contracts(tmp_path):
             assert page.status_code == 200
             assert page.json()["items"][0]["mission_id"] == "api-mission"
             assert "facets" in page.json()
+
+            sorted_page = await client.get("/api/missions", params={"sort": "latest_run"})
+            assert sorted_page.status_code == 200
+            assert sorted_page.json()["items"][0]["mission_id"] == "api-mission"
+
+            invalid_sort = await client.get("/api/missions", params={"sort": "not-a-sort"})
+            assert invalid_sort.status_code == 422
 
             detail = await client.get("/api/missions/api-mission")
             assert detail.status_code == 200

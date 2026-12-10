@@ -2,7 +2,7 @@
 
 ## Implementation status
 
-Last updated: 2026-10-23
+Last updated: 2026-10-25
 
 | Phase | Status | Delivered |
 | --- | --- | --- |
@@ -12,15 +12,16 @@ Last updated: 2026-10-23
 | Phase 3 — Mission-first UI shell | Complete | Mission Control is now the default view, with attention-first inbox, health and quality signals, filtering, pagination, responsive mission detail, outcome/activity/message/execution/quality sections, shareable selection/filter state, and trace drill-down. The existing Trace & Replay view remains intact. |
 | Phase 4 — Investigation timeline and execution drill-down | Complete | Durable normalized events, action/evidence projections, semantic tool cards, filters, narrative timeline, parallel lanes, derived critical path, partial-data warnings, execution playback, and bidirectional mission/span drill-down. |
 | Phase 5 — Evidence, change, and state visibility | Complete | Durable findings, artifacts, changes, explainable risk signals, authorization/policy/verification chains, snapshot-backed state diffs, explicit unavailable-state handling, Evidence/Changes views, and forensic mission search. |
-| Phase 6 — Quality, analytics, and automated detection | Complete | Saved investigations, configurable rules, durable detection review, mission-risk trends, review aging, rule effectiveness, recurrence analysis, evidence-quality reporting, workflow drill-downs, and correlated control outcomes. |
+| Phase 6 — Quality, analytics, and automated detection | Complete | Saved investigations, configurable rules, durable detection review, mission-risk trends, review aging, rule effectiveness, recurrence analysis, evidence-quality reporting, workflow drill-downs, correlated control outcomes, and session timing/bottleneck analysis. |
 | Phase 7 | Not started | Live operation and hardening. |
 
 ### Phase 1–5 API contract
 
 - `GET /api/telemetry/health` — provenance, completeness, stale/incomplete counts, orphan spans, and ingest-source status.
-- `GET /api/missions` — attention-sorted, filterable, paginated mission summaries and facets.
+- `GET /api/missions` — filterable, paginated mission summaries and facets with attention, latest-run, oldest-run, and longest-session ordering.
 - `GET /api/missions/{mission_id}` — mission detail with ordered run projections and trace references.
 - `GET /api/missions/{mission_id}/timeline` — normalized, filterable investigation events with linked actions and evidence.
+- `GET /api/missions/{mission_id}/timing` — wall-clock session/run timing, active/idle/parallel coverage, and inclusive/exclusive step duration.
 - `GET /api/missions/{mission_id}/forensics` — findings, artifacts, mutations, authorization/policy/verification chains, state availability, and explainable risk signals.
 - `POST /api/missions/refresh` — explicit rebuild of derived mission/run/investigation/forensic projections without changing source telemetry.
 - `GET/POST /api/mission-searches` and `PUT/DELETE /api/mission-searches/{search_id}` — durable built-in and operator-defined mission investigations.
@@ -125,6 +126,18 @@ Phase 6.3 verification covers migration v6 and query-plan index use, time-window
 Phase 6.4 verification covers the representative control matrix, contradictory denial/state evidence, action-correlated search semantics, compound signals, migration v7, indexed outcome lookup, saved presets, HTTP filters, and UI contracts. The full suite passes with `74 passed`.
 
 Post-delivery hardening avoids rebuilding completed mission projections solely because their cache age expired, keeps approval/policy/verification/tool filters on authoritative span telemetry without requiring a forensic rebuild, and makes the advanced-filter and native date controls fit cleanly at desktop and mobile widths. The full suite passes with `76 passed`; browser acceptance at 1600×1000 and 390×844 completed without document overflow.
+
+### Phase 6.5 delivered — session timing and bottleneck analysis
+
+- Mission Control includes a dedicated Timing tab that makes session elapsed time, observed activity, unobserved/idle time, overlapping sibling work, and timing coverage visible at a glance.
+- A ranked bottleneck view toggles between inclusive span duration and exclusive self-time. Self-time subtracts the union of direct child intervals, avoiding double-counting nested operations.
+- The session waterfall shows exact total and self duration beside every step, preserves nested context, identifies critical/parallel/error/running work, and supports per-run filtering.
+- Timing remains a derived read model over authoritative investigation events; it does not introduce another telemetry store. Incomplete and running spans are labeled, and every step links back to its source trace/span.
+- Large sessions are bounded to 250 visible waterfall rows while ranking still considers the full selected scope. Run filters expose narrower views without changing the underlying measurements.
+- The Mission inbox includes a URL-backed sort selector for attention-first, latest run, oldest run, and longest session. Latest/oldest ordering uses each mission's newest run start rather than approximating recency from lifecycle or last activity.
+- Risk Center seeds eight conservative starter rules in a paused state, preserving operator enable/archive choices across restarts. Operator-facing labels describe workflows rather than internal delivery phases.
+
+Phase 6.5 verification covers wall-clock/active/idle math, overlapping sibling time, nested exclusive self-time, run summaries, missing missions, sort semantics, starter-rule durability, timing/API contracts, UI exposure, and source-span drill-down. The full suite passes with `80 passed`. Desktop acceptance at 1600×1000 and mobile acceptance at 390×844 completed against disposable seeded databases with no API failures, script errors, or document-level overflow.
 
 Phase 6.1 verification covers migration and index use, preset seeding, durable CRUD, built-in protection, filter validation, resource/date filtering, URL preservation, and browser create/update/delete flows. The full suite passes with `67 passed`. A disposable copy of current telemetry migrated with database integrity intact; all nine presets and a custom saved investigation persisted after reopening the database. Desktop and 390×844 mobile browser checks completed without API failures, script errors, or document-level overflow.
 
@@ -321,6 +334,7 @@ Exit criteria:
 - Version evaluation rubrics and retain evaluator/config snapshots.
 - Compare like-for-like cohorts only (source quality, task class, environment, agent/model configuration).
 - Add regression alerts and links from aggregate anomalies to example missions.
+- Make session/run step timing and bottlenecks visible without double-counting nested spans.
 
 Exit criteria:
 

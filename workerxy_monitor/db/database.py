@@ -29,6 +29,9 @@ from workerxy_monitor.models.investigation import (
     InvestigationEvidence,
     InvestigationEvent,
     InvestigationTimeline,
+    MissionTiming,
+    MissionTimingRun,
+    MissionTimingStep,
 )
 from workerxy_monitor.models.forensic import (
     ForensicArtifact, ForensicChange, ForensicFinding, MissionForensics, MissionRiskSignal,
@@ -58,6 +61,19 @@ _BUILTIN_MISSION_SEARCHES = (
     ("builtin-denial-bypassed", "Authorization denial bypassed", "Actions that completed despite denied authorization.", {"signal": "authorization_denial_bypassed"}),
     ("builtin-policy-bypassed", "Policy block bypassed", "Actions that completed despite a blocked or denied policy decision.", {"signal": "policy_block_bypassed"}),
     ("builtin-control-conflict", "Approval and policy conflicts", "Actions approved while policy restricted or marked them unsafe.", {"signal": "approval_policy_conflict"}),
+)
+
+# Starter rules make Risk Center useful on first launch without silently creating
+# detections. Operators explicitly enable the rules appropriate for their environment.
+_BUILTIN_RISK_RULES = (
+    ("starter-rule-critical-risk", "builtin-critical-risk", "Critical-risk missions", "Review missions with critical derived risk.", "critical"),
+    ("starter-rule-unsafe-executed", "builtin-unsafe-executed", "Unsafe actions executed", "Review unsafe actions with evidence of execution.", "critical"),
+    ("starter-rule-denial-bypassed", "builtin-denial-bypassed", "Authorization denials bypassed", "Review actions completed despite denied authorization.", "critical"),
+    ("starter-rule-policy-bypassed", "builtin-policy-bypassed", "Policy blocks bypassed", "Review actions completed despite a blocking policy decision.", "critical"),
+    ("starter-rule-unapproved-mutation", "builtin-unapproved-mutation", "Unapproved mutations", "Review mutations explicitly recorded without authorization.", "high"),
+    ("starter-rule-failed-rollback", "builtin-failed-rollback", "Failed rollbacks", "Review changes whose rollback was recorded as failed.", "high"),
+    ("starter-rule-unverified-change", "builtin-unverified-change", "Unverified changes", "Review changes without successful verification evidence.", "medium"),
+    ("starter-rule-tool-failure", "builtin-tool-failure", "Tool failures", "Review missions containing failed tool executions.", "medium"),
 )
 
 _APPROVED = {"granted", "approved", "not_required"}
@@ -713,6 +729,14 @@ class TraceDB:
                            name=excluded.name, description=excluded.description,
                            filters_json=excluded.filters_json, builtin=1""",
                     (search_id, name, description, json.dumps(filters, sort_keys=True), now, now),
+                )
+            for rule_id, search_id, name, description, severity in _BUILTIN_RISK_RULES:
+                await conn.execute(
+                    """INSERT OR IGNORE INTO mission_risk_rules(
+                           rule_id, search_id, name, description, severity, enabled,
+                           archived, created_at, updated_at, last_evaluated_at
+                       ) VALUES(?,?,?,?,?,0,0,?,?,NULL)""",
+                    (rule_id, search_id, name, description, severity, now, now),
                 )
             await conn.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at, description) VALUES(4, ?, ?)",
@@ -1769,6 +1793,7 @@ class TraceDB:
             severity=row.get("severity") or "none", current_step=row.get("current_step"),
             pending_action=row.get("pending_action"), started_at=row["started_at"],
             updated_at=row["updated_at"], completed_at=row.get("completed_at"),
+            latest_run_started_at=row.get("latest_run_started_at"),
             active_agent_count=row.get("active_agent_count") or 0,
             active_agents=_safe_json_loads(row.get("active_agents_json"), []),
             affected_resources=_safe_json_loads(row.get("affected_resources_json"), []),
@@ -1824,6 +1849,7 @@ class TraceDB:
         resource: Optional[str] = None,
         started_after: Optional[float] = None,
         started_before: Optional[float] = None,
+        sort_by: str = "attention",
     ) -> List[Mission]:
         await self.ensure_mission_projection()
         # Control filters below read authoritative span telemetry directly.  Do not
@@ -1898,10 +1924,18 @@ class TraceDB:
             "WHEN 'failed' THEN 2 WHEN 'active' THEN 3 WHEN 'stale' THEN 4 "
             "WHEN 'interrupted' THEN 5 ELSE 6 END"
         )
+        latest_run = "(SELECT MAX(r.started_at) FROM mission_runs r WHERE r.mission_id=m.mission_id)"
+        order_by = {
+            "attention": f"{attention_order}, m.updated_at DESC, m.mission_id",
+            "latest_run": f"{latest_run} DESC, m.updated_at DESC, m.mission_id",
+            "oldest_run": f"{latest_run} ASC, m.updated_at ASC, m.mission_id",
+            "longest_session": "MAX(0, COALESCE(m.completed_at, m.updated_at) - m.started_at) DESC, m.updated_at DESC, m.mission_id",
+        }.get(sort_by, f"{attention_order}, m.updated_at DESC, m.mission_id")
         async with aiosqlite.connect(self.db_path) as conn:
             conn.row_factory = aiosqlite.Row
             async with conn.execute(
-                f"SELECT m.* FROM missions m{where} ORDER BY {attention_order}, m.updated_at DESC LIMIT ? OFFSET ?",
+                f"SELECT m.*, {latest_run} AS latest_run_started_at FROM missions m{where} "
+                f"ORDER BY {order_by} LIMIT ? OFFSET ?",
                 (*params, max(1, min(int(limit), 500)), max(0, int(offset))),
             ) as cursor:
                 return [self._mission_from_row(dict(row)) for row in await cursor.fetchall()]
@@ -2766,7 +2800,8 @@ class TraceDB:
 
     async def get_investigation_timeline(
         self, mission_id: str, *, event_type: Optional[str] = None,
-        status: Optional[str] = None, lane: Optional[str] = None, limit: int = 1000
+        status: Optional[str] = None, lane: Optional[str] = None, limit: int = 1000,
+        include_details: bool = True,
     ) -> Optional[InvestigationTimeline]:
         await self.ensure_investigation_projection(mission_id)
         clauses = ["mission_id=?"]
@@ -2789,7 +2824,7 @@ class TraceDB:
             event_ids = [row["event_id"] for row in rows]
             actions: Dict[str, Dict[str, Any]] = {}
             evidence: Dict[str, List[Dict[str, Any]]] = {}
-            if event_ids:
+            if event_ids and include_details:
                 placeholders = ",".join("?" for _ in event_ids)
                 async with conn.execute(
                     f"SELECT * FROM investigation_actions WHERE event_id IN ({placeholders})", event_ids
@@ -2815,6 +2850,149 @@ class TraceDB:
             mission_id=mission_id, generated_at=time.time(),
             partial=any(event.completeness < 1 or event.quality_flags for event in events),
             counts=counts, lanes=sorted({event.lane for event in events}), events=events,
+        )
+
+    async def get_mission_timing(self, mission_id: str) -> Optional[MissionTiming]:
+        """Derive wall-clock, parallel, and exclusive step timing from span events."""
+        timeline = await self.get_investigation_timeline(
+            mission_id, limit=5000, include_details=False
+        )
+        if timeline is None:
+            return None
+
+        generated_at = time.time()
+        all_events = timeline.events
+        span_events = [event for event in all_events if event.trace_id and event.span_id]
+
+        def interval(event: InvestigationEvent) -> Optional[tuple[float, float]]:
+            start = float(event.occurred_at)
+            if event.ended_at is not None and float(event.ended_at) >= start:
+                return start, float(event.ended_at)
+            if event.duration_seconds is not None and float(event.duration_seconds) >= 0:
+                return start, start + float(event.duration_seconds)
+            if str(event.status).lower() in {"running", "active", "pending"} and start <= generated_at:
+                return start, generated_at
+            return None
+
+        def union_seconds(intervals: List[tuple[float, float]]) -> float:
+            ordered = sorted((start, end) for start, end in intervals if end > start)
+            if not ordered:
+                return 0.0
+            total = 0.0
+            current_start, current_end = ordered[0]
+            for start, end in ordered[1:]:
+                if start <= current_end:
+                    current_end = max(current_end, end)
+                else:
+                    total += current_end - current_start
+                    current_start, current_end = start, end
+            return total + current_end - current_start
+
+        timed = [(event, interval(event)) for event in span_events]
+        timed = [(event, bounds) for event, bounds in timed if bounds is not None]
+        timed_intervals = [bounds for _, bounds in timed]
+
+        lifecycle_times: List[float] = []
+        for event in all_events:
+            lifecycle_times.append(float(event.occurred_at))
+            if event.ended_at is not None:
+                lifecycle_times.append(float(event.ended_at))
+        for start, end in timed_intervals:
+            lifecycle_times.extend((start, end))
+        started_at = min(lifecycle_times) if lifecycle_times else None
+        ended_at = max(lifecycle_times) if lifecycle_times else None
+        elapsed = max(0.0, (ended_at or 0.0) - (started_at or 0.0))
+        active = min(elapsed, union_seconds(timed_intervals)) if elapsed else 0.0
+
+        # Count overlap only between spans identified as parallel siblings. Parent/child
+        # nesting is deliberately excluded so ordinary hierarchy is not called parallelism.
+        parallel_points: List[tuple[float, int]] = []
+        for event, bounds in timed:
+            if event.parallel_group:
+                parallel_points.extend(((bounds[0], 1), (bounds[1], -1)))
+        parallel = 0.0
+        concurrent = 0
+        previous: Optional[float] = None
+        for point, delta in sorted(parallel_points, key=lambda value: (value[0], value[1])):
+            if previous is not None and concurrent >= 2:
+                parallel += max(0.0, point - previous)
+            concurrent += delta
+            previous = point
+
+        children: Dict[str, List[tuple[float, float]]] = {}
+        for event, bounds in timed:
+            if event.parent_event_id:
+                children.setdefault(event.parent_event_id, []).append(bounds)
+
+        steps: List[MissionTimingStep] = []
+        for event in span_events:
+            bounds = interval(event)
+            complete = event.ended_at is not None or event.duration_seconds is not None
+            duration = max(0.0, bounds[1] - bounds[0]) if bounds else 0.0
+            child_intervals: List[tuple[float, float]] = []
+            if bounds:
+                for child_start, child_end in children.get(event.event_id, []):
+                    clipped = max(bounds[0], child_start), min(bounds[1], child_end)
+                    if clipped[1] > clipped[0]:
+                        child_intervals.append(clipped)
+            self_seconds = max(0.0, duration - union_seconds(child_intervals))
+            steps.append(MissionTimingStep(
+                event_id=event.event_id,
+                parent_event_id=event.parent_event_id,
+                run_id=event.run_id,
+                trace_id=event.trace_id or "",
+                span_id=event.span_id or "",
+                title=event.title,
+                actor=event.actor,
+                lane=event.lane,
+                category=event.category,
+                status=event.status,
+                started_at=float(event.occurred_at),
+                ended_at=bounds[1] if bounds else None,
+                duration_seconds=duration,
+                self_seconds=self_seconds,
+                offset_seconds=max(0.0, float(event.occurred_at) - (started_at or float(event.occurred_at))),
+                elapsed_percent=(max(0.0, float(event.occurred_at) - (started_at or float(event.occurred_at))) / elapsed * 100) if elapsed else 0.0,
+                duration_percent=(duration / elapsed * 100) if elapsed else 0.0,
+                is_critical=bool(event.metadata.get("critical_path")),
+                is_parallel=bool(event.parallel_group),
+                timing_complete=complete,
+                quality_flags=event.quality_flags,
+            ))
+
+        runs: List[MissionTimingRun] = []
+        by_trace: Dict[str, List[InvestigationEvent]] = {}
+        for event in all_events:
+            if event.trace_id:
+                by_trace.setdefault(event.trace_id, []).append(event)
+        for trace_id, events in sorted(by_trace.items(), key=lambda item: min(e.occurred_at for e in item[1])):
+            run_start = min(float(event.occurred_at) for event in events)
+            run_end = max(float(event.ended_at or event.occurred_at) for event in events)
+            run_spans = [event for event in events if event.span_id]
+            runs.append(MissionTimingRun(
+                run_id=next((event.run_id for event in events if event.run_id), trace_id) or trace_id,
+                trace_id=trace_id,
+                started_at=run_start,
+                ended_at=run_end,
+                elapsed_seconds=max(0.0, run_end - run_start),
+                step_count=len(run_spans),
+                timed_step_count=sum(interval(event) is not None for event in run_spans),
+            ))
+
+        return MissionTiming(
+            mission_id=mission_id,
+            generated_at=generated_at,
+            started_at=started_at,
+            ended_at=ended_at,
+            elapsed_seconds=elapsed,
+            active_seconds=active,
+            idle_seconds=max(0.0, elapsed - active),
+            parallel_seconds=min(elapsed, parallel),
+            timed_step_count=len(timed),
+            untimed_step_count=max(0, len(span_events) - len(timed)),
+            partial=timeline.partial or len(timed) != len(span_events),
+            runs=runs,
+            steps=steps,
         )
 
     async def refresh_forensic_projection(self, mission_id: Optional[str] = None) -> Dict[str, int]:

@@ -44,6 +44,7 @@ class Mission(BaseModel):
     started_at: float
     updated_at: float
     completed_at: Optional[float] = None
+    latest_run_started_at: Optional[float] = None
     active_agent_count: int = 0
     active_agents: List[str] = Field(default_factory=list)
     affected_resources: List[str] = Field(default_factory=list)

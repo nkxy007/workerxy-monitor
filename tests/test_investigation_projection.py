@@ -113,7 +113,27 @@ async def test_investigation_timeline_api_supports_semantic_filters(tmp_path):
             assert filtered.status_code == 200
             assert [event["span_id"] for event in filtered.json()["events"]] == ["write"]
 
+            timing_response = await client.get("/api/missions/mission-investigate/timing")
+            assert timing_response.status_code == 200
+            timing = timing_response.json()
+            assert timing["elapsed_seconds"] == pytest.approx(12.0)
+            assert timing["active_seconds"] == pytest.approx(9.5)
+            assert timing["idle_seconds"] == pytest.approx(2.5)
+            assert timing["parallel_seconds"] == pytest.approx(2.0)
+            assert timing["timed_step_count"] == 5
+            assert timing["untimed_step_count"] == 0
+            assert timing["runs"][0]["run_id"] == "run-1"
+            root = next(step for step in timing["steps"] if step["span_id"] == "root")
+            assert root["duration_seconds"] == pytest.approx(9.5)
+            assert root["self_seconds"] == pytest.approx(2.5)
+            assert root["is_critical"] is True
+            read = next(step for step in timing["steps"] if step["span_id"] == "read")
+            assert read["is_parallel"] is True
+            assert read["elapsed_percent"] == pytest.approx(100 / 12)
+
             missing = await client.get("/api/missions/does-not-exist/timeline")
             assert missing.status_code == 404
+            missing_timing = await client.get("/api/missions/does-not-exist/timing")
+            assert missing_timing.status_code == 404
     finally:
         routes.get_trace_db = original
